@@ -16,7 +16,7 @@ export interface CreateHandoffToolParams {
  *
  * Returns a `Command` targeting the PARENT graph: it flips `activeAgent`
  * and jumps to the target agent's node. The calling agent's last AI message
- * (the one containing this tool call) plus a ToolMessage are copied into
+ * (the one containing this tool call) plus a ToolMessage per call are copied into
  * parent state so the conversation history stays well-formed — the agent's
  * own run ends here and never returns its state to the parent.
  */
@@ -26,15 +26,26 @@ export function createHandoffTool({ agentName, description }: CreateHandoffToolP
       const lastAiMessage = [...(runtime.state.messages ?? [])]
         .reverse()
         .find(AIMessage.isInstance);
-      const transferMessage = new ToolMessage({
-        content: `Transferred to ${agentName}`,
-        tool_call_id: runtime.toolCallId ?? "",
-      });
+      // Every tool call needs a response or providers reject the history. Calls
+      // made alongside the handoff lose theirs with this agent's state, so
+      // answer them here. The fixed ids let the reducer dedupe if the model
+      // makes two handoffs in one turn.
+      const toolMessages = (lastAiMessage?.tool_calls ?? []).map(
+        ({ id = "" }) =>
+          new ToolMessage({
+            id: `handoff-${id}`,
+            content:
+              id === runtime.toolCallId
+                ? `Transferred to ${agentName}`
+                : `No result: the conversation was transferred to ${agentName}.`,
+            tool_call_id: id,
+          })
+      );
       return new Command({
         goto: agentName,
         update: {
           activeAgent: agentName,
-          messages: [lastAiMessage, transferMessage].filter(Boolean),
+          messages: lastAiMessage ? [lastAiMessage, ...toolMessages] : [],
         },
         graph: Command.PARENT,
       });

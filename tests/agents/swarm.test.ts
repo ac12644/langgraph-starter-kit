@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AIMessage } from "@langchain/core/messages";
+import { AIMessage, type ToolMessage } from "@langchain/core/messages";
 import { MemorySaver } from "@langchain/langgraph";
 import { makeAgent } from "../../src/agents/factory";
 import { createHandoffTool } from "../../src/agents/handoff";
@@ -68,6 +68,33 @@ describe("makeSwarm (handoffs pattern)", () => {
     );
     expect(second.messages.at(-1)?.content).toBe("Bob again: still 42.");
     expect(second.activeAgent).toBe("bob");
+  });
+
+  // Providers reject a history where a tool call has no response.
+  it.each([
+    ["another tool", { id: "x1", name: "add", args: { a: 5, b: 7 } }],
+    ["a second handoff", { id: "x1", name: "transfer_to_bob", args: {} }],
+  ])("answers every call when a handoff is made alongside %s", async (_, other) => {
+    const handoff = { id: "h1", name: "transfer_to_bob", args: {} };
+    for (const tool_calls of [[other, handoff], [handoff, other]]) {
+      const app = await buildSwarm(
+        new ScriptedToolCallingModel([
+          new AIMessage({ content: "", tool_calls }),
+          new AIMessage("Bob here."),
+          new AIMessage("Bob here."),
+        ])
+      );
+      const result = await app.invoke(
+        { messages: [{ role: "user", content: "go" }] },
+        { configurable: { thread_id: "swarm-parallel" } }
+      );
+
+      const answered = result.messages
+        .filter((m) => m.getType() === "tool")
+        .map((m) => (m as ToolMessage).tool_call_id);
+      expect(answered.sort()).toEqual(["h1", "x1"]);
+      expect(result.activeAgent).toBe("bob");
+    }
   });
 
   it("stays with the active agent when no handoff happens", async () => {
