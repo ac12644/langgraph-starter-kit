@@ -334,7 +334,7 @@ export async function createEmbeddings(modelOverride?: string): Promise<Embeddin
     throw new Error(\`\${REQUIRED_KEY} is required for "\${PROVIDER}" embeddings but is not set in .env\`);
   }
 
-  const model = modelOverride ?? process.env.EMBEDDINGS_MODEL?.trim() ?? DEFAULT_MODEL;
+  const model = modelOverride ?? (process.env.EMBEDDINGS_MODEL?.trim() || DEFAULT_MODEL);
   // The default 6 retries make an unreachable endpoint take ~100s to fail,
   // which stalls startup (RAG indexes then). Two retries fail in ~4s.
   return new ${e.className}({ model, maxRetries: 2 });
