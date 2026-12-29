@@ -263,7 +263,8 @@ the `support` app raises them from tools two levels deep.
 Middleware wraps the agent loop — it can rewrite what goes to the model, cap how
 often the model is called, retry failures, or redact content. It is the main
 thing `createAgent` adds over the deprecated `createReactAgent`, and
-`makeAgent`, `makeSupervisor` and `makeSwarm` all accept it:
+`makeAgent` and `makeSupervisor` accept it (in a swarm, pass it to each agent's
+`makeAgent`, since `makeSwarm` has no agent loop of its own):
 
 ```typescript
 import { modelCallLimitMiddleware, summarizationMiddleware } from "langchain";
@@ -283,7 +284,7 @@ makeAgent({
 | `summarizationMiddleware` | Conversations run long enough to threaten the context window |
 | `modelCallLimitMiddleware` | An agent can loop — caps cost and runtime |
 | `modelRetryMiddleware` / `modelFallbackMiddleware` | A transient 429 or 5xx shouldn't fail the whole run |
-| `piiRedactionMiddleware` | Messages carry emails, names, or payment details |
+| `piiMiddleware` | Messages carry emails, card numbers, or IP addresses (other types need a custom detector) |
 
 Two apps use them, and both illustrate *when* rather than just how:
 
@@ -327,7 +328,7 @@ const app = makeAgent({
   name: "analyst",
   llm,
   system: "You analyze text.",
-  responseFormat: toolStrategy(SummarySchema),  // works with every provider
+  responseFormat: toolStrategy(SummarySchema),  // see below for Groq and Anthropic
   checkpointer: await getCheckpointer(),
 });
 
@@ -335,11 +336,13 @@ const result = await app.invoke({ messages }, config);
 (result as Record<string, unknown>).structuredResponse; // validated object
 ```
 
-`toolStrategy` makes the model emit the schema as a tool call — reliable
-across all six providers. If your model supports native structured output,
-`providerStrategy` uses the provider's own API instead. Small local models
-(3B) fumble schema tool calls regularly; this is a model limitation, not a
-wiring problem.
+`toolStrategy` makes the model emit the schema as a forced tool call. That
+fails on two of the kit's default models: Claude Sonnet 5.5+ rejects forced tool
+calls, and Groq's gpt-oss models don't reliably make them. Use
+`providerStrategy` there, which calls the provider's native structured output
+API; `analystResponseFormat()` in `src/apps/analyst.ts` picks between them.
+Small local models (3B) fumble schema tool calls regularly; this is a model
+limitation, not a wiring problem.
 
 ## Persistence and threads
 
@@ -361,7 +364,7 @@ outermost graph only. If you pass your own `checkpointer`, pass your own
 
 ## What the HTTP server does for you
 
-Beyond the routes listed in the README, `src/server/index.ts` handles:
+Beyond the routes listed in the README, `src/server/` handles:
 
 - **Validation** — `messages` is checked before it reaches LangGraph
   (`src/server/validation.ts`). A malformed body returns **400** instead of

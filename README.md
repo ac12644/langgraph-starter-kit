@@ -10,8 +10,8 @@
 <p align="center">
   <a href="https://github.com/ac12644/langgraph-starter-kit/actions/workflows/ci.yml"><img src="https://github.com/ac12644/langgraph-starter-kit/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License" /></a>
-  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.9+-3178C6.svg" alt="TypeScript" /></a>
-  <a href="https://langchain-ai.github.io/langgraphjs/"><img src="https://img.shields.io/badge/LangGraph-1.4+-7C3AED.svg" alt="LangGraph" /></a>
+  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-7-3178C6.svg" alt="TypeScript" /></a>
+  <a href="https://langchain-ai.github.io/langgraphjs/"><img src="https://img.shields.io/badge/LangGraph-1.5+-7C3AED.svg" alt="LangGraph" /></a>
   <a href="https://github.com/ac12644/langgraph-starter-kit/stargazers"><img src="https://img.shields.io/github/stars/ac12644/langgraph-starter-kit?style=social" alt="Stars" /></a>
 </p>
 
@@ -106,7 +106,7 @@ graph TD
 | **Observe** | LangSmith Tracing | Full observability with one env var |
 | **Persist** | Memory + Postgres | In-memory for dev, PostgreSQL-ready for production |
 | **Deploy** | Docker + CI | Docker Compose with Postgres, GitHub Actions CI |
-| **Test** | 66 Tests | Tools, config, agents, request validation, offline multi-agent flows, and generated-project compilation — all with vitest |
+| **Test** | Offline Tests | No API key needed: tools, config, agents, request validation, offline multi-agent flows, and generated-project compilation — all with vitest |
 
 ## Quick Start
 
@@ -362,7 +362,8 @@ src/
 │   ├── factory.ts          # makeAgent() — createAgent wrapper
 │   ├── supervisor.ts       # makeSupervisor() — subagents-as-tools pattern
 │   ├── swarm.ts            # makeSwarm() — handoffs pattern (StateGraph)
-│   └── handoff.ts          # createHandoffTool() — Command-based transfers
+│   ├── handoff.ts          # createHandoffTool() — Command-based transfers
+│   └── persistence.ts      # Default checkpointer + store
 ├── apps/
 │   ├── supervisor.ts       # Supervisor pattern
 │   ├── swarm.ts            # Swarm pattern
@@ -371,7 +372,12 @@ src/
 │   ├── researcher.ts       # Research agent
 │   ├── rag.ts              # RAG agent
 │   └── support.ts          # Customer support bot
-├── server/index.ts         # Fastify HTTP server
+├── server/
+│   ├── index.ts            # Startup: build apps, listen, shut down
+│   ├── app.ts              # Fastify routes, auth, timeouts
+│   ├── threads.ts          # Thread lookup + resume answers
+│   └── validation.ts       # Request validation
+├── graphs.ts               # LangGraph Studio entry points
 └── index.ts                # CLI demo
 examples/
 ├── customer-support/       # Full customer support bot docs
