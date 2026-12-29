@@ -169,7 +169,7 @@ const app = await makeSwarm({
 
 The handoff tool is exposed to the model as `transfer_to_<agentName>`. Under
 the hood it returns a `Command` targeting the parent graph — it copies the
-transferring agent's last AI message plus a `ToolMessage` into shared state so
+transferring agent's last AI message plus a `ToolMessage` per call into shared state so
 the history stays well-formed, then routes to the target node.
 
 ## Choosing a pattern
@@ -289,8 +289,11 @@ Two apps use them, and both illustrate *when* rather than just how:
 
 - **`support`** summarizes. Support threads are long and this kit persists them,
   so the context window is a real ceiling.
-- **`researcher`** caps model calls at 20 with `exitBehavior: "end"`, which
-  returns whatever it has rather than discarding the run.
+- **`researcher`** caps the supervisor at 20 model calls with
+  `exitBehavior: "end"`, and the research subagent at about 10 lookups, after
+  which it has to answer with what it found. Middleware only covers the agent
+  it is passed to, so each needs its own. The app also raises `recursionLimit`:
+  LangGraph's default of 25 steps would throw before the 20-call cap is reached.
 
 ### The provider trap
 
