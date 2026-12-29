@@ -1,8 +1,32 @@
-import { modelCallLimitMiddleware } from "langchain";
+import { createMiddleware, modelCallLimitMiddleware, ToolMessage } from "langchain";
 import { getLlm } from "../config/llm";
 import { webSearch, scrapeUrl } from "../tools/web";
 import { makeAgent } from "../agents/factory";
 import { makeSupervisor } from "../agents/supervisor";
+
+const MAX_LOOKUPS = 10;
+
+/**
+ * Refuses lookups past MAX_LOOKUPS so the model writes up what it has.
+ *
+ * Not toolCallLimitMiddleware: when it blocks every call in a turn, langchain
+ * 1.5 ends the agent there, and the supervisor gets the limit notice instead
+ * of the findings. Calls made in one turn are counted together, so the last
+ * turn can go slightly over.
+ */
+const lookupLimit = createMiddleware({
+  name: "LookupLimit",
+  wrapToolCall: (request, handler) => {
+    const done = request.state.messages.filter(ToolMessage.isInstance).length;
+    if (done < MAX_LOOKUPS) return handler(request);
+    return new ToolMessage({
+      content: "Lookup limit reached. Answer now with the findings you have.",
+      tool_call_id: request.toolCall.id ?? "",
+      name: request.toolCall.name,
+      status: "error",
+    });
+  },
+});
 
 export async function createResearcherApp() {
   const llm = await getLlm();
@@ -11,6 +35,12 @@ export async function createResearcherApp() {
     name: "researcher",
     llm,
     tools: [webSearch, scrapeUrl],
+    // It searches, reads, and re-searches, so a vague prompt can loop it. The
+    // model call limit is the backstop if it ignores the refusals.
+    middleware: [
+      lookupLimit,
+      modelCallLimitMiddleware({ runLimit: 20, exitBehavior: "end" }),
+    ],
     system: [
       "You are a research specialist. You search the web to find accurate, up-to-date information.",
       "Always cite your sources. Search multiple queries if the first one doesn't give good results.",
@@ -29,7 +59,7 @@ export async function createResearcherApp() {
     ].join("\n"),
   });
 
-  return makeSupervisor({
+  const app = await makeSupervisor({
     subagents: [
       {
         name: "researcher",
@@ -45,9 +75,8 @@ export async function createResearcherApp() {
       },
     ],
     llm,
-    // The researcher searches, reads, and re-searches, so a vague prompt can
-    // loop it indefinitely. Cap the calls rather than the wall clock: `end`
-    // returns whatever it has instead of throwing away the run.
+    // Stops endless delegation. `end` returns the conversation so far instead
+    // of throwing away the run.
     middleware: [
       modelCallLimitMiddleware({ runLimit: 20, exitBehavior: "end" }),
     ],
@@ -57,4 +86,8 @@ export async function createResearcherApp() {
       "then pass the findings to the writer for a polished report. " +
       "Only respond to the user once the writer has produced the final report.",
   });
+
+  // LangGraph's default of 25 steps throws after ~6 supervisor calls, long
+  // before the 20-call limit above can end the run cleanly.
+  return app.withConfig({ recursionLimit: 100 });
 }
