@@ -53,11 +53,22 @@ export const asApp = (graph: unknown) => graph as AppGraph;
  * (one Postgres database when DATABASE_URL is set), so without this
  * `/support` and `/swarm` on the same thread_id would read and write the same
  * conversation.
+ *
+ * With a customer, their id goes to the tools as `configurable.customer_id` and
+ * into the prefix, so one customer can't open another's thread.
  */
-function scopeThreads(name: string, app: AppGraph): AppGraph {
+function scopeThreads(name: string, app: AppGraph, customer?: string): AppGraph {
+  const prefix = customer ? `${name}@${encodeURIComponent(customer)}` : name;
   const scope = (config: unknown) => {
     const c = (config ?? {}) as { configurable?: Record<string, unknown> };
-    return { ...c, configurable: { ...c.configurable, thread_id: `${name}:${c.configurable?.thread_id}` } };
+    return {
+      ...c,
+      configurable: {
+        ...c.configurable,
+        thread_id: `${prefix}:${c.configurable?.thread_id}`,
+        ...(customer ? { customer_id: customer } : {}),
+      },
+    };
   };
   return {
     invoke: (input, config) => app.invoke(input, scope(config)),
@@ -136,20 +147,22 @@ export function buildServer(
     }
   }
 
-  const scoped = new Map(Object.entries(apps).map(([name, app]) => [name, scopeThreads(name, app)]));
-
-  function getApp(name: string) {
-    const app = scoped.get(name);
-    if (!app) {
+  /**
+   * The app for this request. `X-Customer-Id` is trusted as is, so it must come from
+   * your own backend after it has checked who is logged in, never from a browser.
+   */
+  function getApp(req: FastifyRequest<{ Params: { app: string } }>) {
+    const name = req.params.app;
+    if (!Object.hasOwn(apps, name)) {
       throw httpError(404, `Unknown app: "${name}". Available: ${Object.keys(apps).join(", ")}`);
     }
-    return app;
+    return scopeThreads(name, apps[name], req.headers["x-customer-id"]?.toString().trim());
   }
 
   // -- Routes --
 
   server.post<{ Params: { app: string } }>("/:app/invoke", async (req, reply) => {
-    const app = getApp(req.params.app);
+    const app = getApp(req);
     const body = parseBody<InvokeBody>(req.body);
     const messages = validateMessages(body.messages);
     const thread_id = validateThreadId(body.thread_id);
@@ -168,7 +181,7 @@ export function buildServer(
   });
 
   server.post<{ Params: { app: string } }>("/:app/stream", async (req, reply) => {
-    const app = getApp(req.params.app);
+    const app = getApp(req);
     const body = parseBody<InvokeBody>(req.body);
     const messages = validateMessages(body.messages);
     const thread_id = validateThreadId(body.thread_id);
@@ -236,7 +249,7 @@ export function buildServer(
   });
 
   server.post<{ Params: { app: string } }>("/:app/resume", async (req, reply) => {
-    const app = getApp(req.params.app);
+    const app = getApp(req);
     const body = parseBody<ResumeBody>(req.body);
     // No default here: a generated id would never match a paused thread.
     if (body.thread_id === undefined) {
@@ -268,7 +281,7 @@ export function buildServer(
   server.get<{ Params: { app: string; threadId: string } }>(
     "/:app/threads/:threadId/history",
     async (req, reply) => {
-      const app = getApp(req.params.app);
+      const app = getApp(req);
       const config = { configurable: { thread_id: req.params.threadId } };
 
       await getThread(app, req.params.threadId);
@@ -290,7 +303,7 @@ export function buildServer(
   server.get<{ Params: { app: string; threadId: string } }>(
     "/:app/threads/:threadId",
     async (req, reply) => {
-      const state = await getThread(getApp(req.params.app), req.params.threadId);
+      const state = await getThread(getApp(req), req.params.threadId);
 
       return reply.send({
         values: state.values,

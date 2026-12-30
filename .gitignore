@@ -28,6 +28,7 @@ logs/
 .DS_Store
 
 # Coverage / testing
+examples/*/evals/results/
 coverage/
 *.lcov
 

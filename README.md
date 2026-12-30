@@ -271,7 +271,8 @@ Multi-agent support system with a router that delegates to billing, tech support
 ```bash
 curl -X POST http://localhost:3000/support/invoke \
   -H "Content-Type: application/json" \
-  -d '{"messages": [{"role": "user", "content": "I am customer C-1002. I was charged $29.99 but my plan is free. Can you help?"}]}'
+  -H "X-Customer-Id: C-1002" \
+  -d '{"messages": [{"role": "user", "content": "I was charged $29.99 but my plan is free. Can you help?"}]}'
 ```
 
 ## Streaming
@@ -328,6 +329,8 @@ LANGSMITH_PROJECT=langgraph-starter-kit
 When `API_KEY` is set, send `-H "Authorization: Bearer $API_KEY"` with every request except `/health`.
 
 Every response includes the `thread_id` (`/stream` puts it on the `interrupt` and `done` events). Pass it back to continue the conversation. If you leave it out, the server starts a new thread with a random id. Threads belong to one app, so `/support` and `/swarm` never see each other's history, even when they share a Postgres database.
+
+`X-Customer-Id` says who is signed in. It reaches tools as `configurable.customer_id`, and each customer gets their own threads. `/support` needs it, on `/resume` too. The server trusts it, so only your own backend should set it, never a browser.
 
 **Apps:** `swarm` `supervisor` `interrupt` `analyst` `researcher` `rag` `support`
 
