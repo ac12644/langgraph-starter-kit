@@ -41,11 +41,12 @@ async function main() {
   const store = await initRagStore(MY_DOCS);
   const app = await createRagApp(store);
 
-  for (const question of QUESTIONS) {
+  for (const [i, question] of QUESTIONS.entries()) {
     console.log(`\nQ: ${question}`);
     const result = await app.invoke(
       { messages: [{ role: "user", content: question }] },
-      { configurable: { thread_id: "rag-example" } },
+      // A thread each: on a shared one, result.messages includes earlier searches.
+      { configurable: { thread_id: `rag-example-${i}` } },
     );
 
     const used = result.messages.some((m) => m.getType() === "tool");

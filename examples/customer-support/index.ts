@@ -12,8 +12,9 @@ import { Command } from "@langchain/langgraph";
 import { createSupportApp } from "../../src/apps/support";
 
 // One thread id = one conversation. Reuse it and the agent remembers; change it
-// and you get a clean slate.
-const THREAD = { configurable: { thread_id: "support-example" } };
+// and you get a clean slate. customer_id is who is signed in: your app sets it, so
+// typing another customer's ID in the chat gets nobody anywhere.
+const THREAD = { configurable: { thread_id: "support-example", customer_id: "C-1002" } };
 
 /** What humanInTheLoopMiddleware pauses with: one entry per tool call. */
 interface PendingInterrupt {
@@ -33,18 +34,18 @@ function lastText(messages: { text: string }[]): string {
 async function main() {
   const app = await createSupportApp();
 
-  // --- Turn 1: establish who the customer is ---
-  console.log("\n> Hi, I'm customer C-1002. What am I being charged for?");
+  // --- Turn 1: an ordinary question ---
+  console.log("\n> Hi, where is my order?");
   let result = await app.invoke(
-    { messages: [{ role: "user", content: "Hi, I'm customer C-1002. What am I being charged for?" }] },
+    { messages: [{ role: "user", content: "Hi, where is my order?" }] },
     THREAD,
   );
   console.log(lastText(result.messages));
 
-  // --- Turn 2: no customer id this time; it has to remember ---
-  console.log("\n> That charge is wrong. I want it refunded.");
+  // --- Turn 2: no order id or item this time; it has to remember ---
+  console.log("\n> I ordered it by mistake. Please refund it.");
   result = await app.invoke(
-    { messages: [{ role: "user", content: "That charge is wrong. I want it refunded." }] },
+    { messages: [{ role: "user", content: "I ordered it by mistake. Please refund it." }] },
     THREAD,
   );
 

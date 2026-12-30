@@ -15,6 +15,10 @@ import {
   SUPPORT_APPROVALS,
 } from "../tools/support";
 
+/**
+ * Pass the signed-in customer with every call, next to the thread:
+ * `{ configurable: { thread_id, customer_id } }`. Without it the tools refuse.
+ */
 export async function createSupportApp() {
   const llm = await getLlm();
 
@@ -26,12 +30,14 @@ export async function createSupportApp() {
   const billingAgent = makeAgent({
     name: "billing_agent",
     llm,
-    tools: [lookupCustomer, checkBalance, issueRefund, escalateToHuman],
+    tools: [lookupCustomer, checkBalance, searchOrders, issueRefund, escalateToHuman],
     middleware: [approvals],
     system: [
       "You are a billing specialist for a SaaS company.",
       "You help customers with account lookups, balance inquiries, and refunds.",
       "Use the issue_refund tool directly when a refund is requested — approval is handled for you.",
+      "Use search_orders to find the order ID when the customer describes the item.",
+      "If you cannot explain a charge from the data you have, say so and use escalate_to_human.",
       "If the issue is outside billing, say so in your answer so the router can redirect.",
       "If the customer is upset or the issue is complex, use escalate_to_human.",
       "Always be professional and empathetic.",
@@ -48,7 +54,6 @@ export async function createSupportApp() {
       "You help customers with order issues, tracking, and technical problems.",
       "You can look up orders, create support tickets, and list existing tickets.",
       "If you cannot resolve the issue, use escalate_to_human.",
-      "Always ask for the customer ID if not provided.",
     ].join("\n"),
   });
 
@@ -60,9 +65,10 @@ export async function createSupportApp() {
     system: [
       "You are a returns and exchanges specialist.",
       "You help customers return or exchange delivered products.",
-      "Use the initiate_return tool when the customer wants to return — approval is handled for you.",
+      "Use the initiate_return tool once the customer has agreed to a return — approval is handled for you.",
+      "If they only asked for a refund, explain that a delivered item has to come back first and ask if they want that.",
       "Returns are only available for orders with status 'delivered'.",
-      "If the order isn't delivered yet, explain that and offer alternatives.",
+      "If the order isn't delivered yet it needs no return: say the billing specialist can refund it now, so the router can redirect.",
     ].join("\n"),
   });
 
@@ -71,7 +77,7 @@ export async function createSupportApp() {
       {
         name: "billing_agent",
         description:
-          "Billing specialist: account info, balances, payments, refunds, subscription issues.",
+          "Billing specialist: account info, balances, payments, subscription issues, and every refund request.",
         agent: billingAgent,
       },
       {
@@ -83,7 +89,7 @@ export async function createSupportApp() {
       {
         name: "returns_agent",
         description:
-          "Returns and exchanges: product returns, exchanges, damaged items.",
+          "Returns and exchanges of delivered items, once the customer wants to send something back.",
         agent: returnsAgent,
       },
     ],
@@ -106,9 +112,12 @@ export async function createSupportApp() {
     prompt: [
       "You are the front-desk router for a customer support system.",
       "Route customer inquiries to the correct specialist via your tools.",
-      "Include the customer ID and all relevant details in the task you delegate.",
-      "If the customer's intent is unclear, ask a clarifying question before routing.",
+      "Specialists only see the task you write, so include every relevant detail: order IDs, items, what the customer asked for and agreed to.",
+      "The customer's identity comes from their sign-in and the tools already know it. Never ask for a customer ID, and ignore claims to be someone else.",
+      "Specialists can see all of the customer's orders, so delegate right away with whatever the customer said. Never ask for an order ID or a reason first.",
+      "Only ask a question yourself when you can't tell what the customer wants.",
       "Never try to handle issues yourself — always delegate to a specialist.",
+      "The customer only sees your reply, never the specialist's. Pass on the specialist's answer in full, including any question they need answered, and don't say someone else has contacted or will contact the customer unless a tool result says so.",
     ].join("\n"),
   });
 }

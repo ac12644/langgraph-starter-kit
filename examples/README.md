@@ -9,7 +9,7 @@ copy to drift — what you run here is the same code the server and demo use.
 | Example | Run it | What it shows that `npm run dev` doesn't |
 |---|---|---|
 | [RAG Agent](./rag-agent/) | `npm run example:rag` | Indexing **your own documents** instead of the samples, and what a grounded refusal looks like |
-| [Customer Support](./customer-support/) | `npm run example:support` | A **multi-turn** conversation on one thread, plus pausing for human approval and resuming |
+| [Customer Support](./customer-support/) | `npm run example:support` | A **multi-turn** conversation on one thread, pausing for human approval and resuming, and **scoring real conversations** (`npm run eval:support`) |
 | [Research Agent](./research-agent/) | `npm run example:research "your topic"` | **Streaming** tokens as they arrive, and handling reasoning models that emit mostly thinking tokens |
 
 Each needs the same `.env` as the rest of the kit. With Ollama they run with no

@@ -112,10 +112,10 @@ async function run(): Promise<void> {
       {
         messages: [{
           role: "user",
-          content: "Hi, I'm customer C-1002. I was charged $29.99 but I thought my plan was free. Can you check my balance and help me get a refund?",
+          content: "Hi, where is my order, and how much do I owe you?",
         }],
       },
-      { configurable: { thread_id: "support-demo" } }
+      { configurable: { thread_id: "support-demo", customer_id: "C-1002" } }
     );
     console.log("support:", lastContent(result.messages));
   });
