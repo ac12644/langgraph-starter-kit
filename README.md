@@ -399,6 +399,9 @@ docker compose up
 # Standalone Docker
 docker build -t langgraph-starter .
 docker run -p 3000:3000 --env-file .env langgraph-starter
+
+# To change the port inside the container, set PORT and publish that port.
+docker run -p 4000:4000 --env-file .env -e PORT=4000 langgraph-starter
 ```
 
 | Platform | How |
