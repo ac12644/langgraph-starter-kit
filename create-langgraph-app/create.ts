@@ -743,9 +743,8 @@ ${entries}${ragEntry}
   };
 
   const getApp = (name: string) => {
-    const app = apps[name];
-    if (!app) throw httpError(404, \`Unknown app: "\${name}". Available: \${Object.keys(apps).join(", ")}\`);
-    return app;
+    if (!Object.hasOwn(apps, name)) throw httpError(404, \`Unknown app: "\${name}". Available: \${Object.keys(apps).join(", ")}\`);
+    return apps[name];
   };
 
   const running = new Set<string>();
