@@ -321,12 +321,14 @@ LANGSMITH_PROJECT=langgraph-starter-kit
 |---|---|---|
 | `/:app/invoke` | POST | Invoke agent, return final result |
 | `/:app/stream` | POST | SSE token streaming |
-| `/:app/resume` | POST | Resume paused graph (HITL); 409 if nothing is pending |
+| `/:app/resume` | POST | Resume paused graph (HITL); 409 if nothing is pending or the thread is already running |
 | `/:app/threads/:id` | GET | Get thread state; 404 if the thread doesn't exist |
 | `/:app/threads/:id/history` | GET | Full state history; 404 if the thread doesn't exist |
 | `/health` | GET | Health check |
 
 When `API_KEY` is set, send `-H "Authorization: Bearer $API_KEY"` with every request except `/health`.
+
+A thread runs one request at a time. A second `/invoke`, `/stream` or `/resume` on a thread that is still running gets a 409, so a double-clicked approval can't run its action twice. This is tracked in memory: if several servers share one database, send each thread to the same server or add a database lock.
 
 Every response includes the `thread_id` (`/stream` puts it on the `interrupt` and `done` events). Pass it back to continue the conversation. If you leave it out, the server starts a new thread with a random id. Threads belong to one app, so `/support` and `/swarm` never see each other's history, even when they share a Postgres database.
 
