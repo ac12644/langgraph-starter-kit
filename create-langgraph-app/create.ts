@@ -748,6 +748,18 @@ ${entries}${ragEntry}
     return app;
   };
 
+  const running = new Set<string>();
+
+  // One run per thread: two at once overwrite each other's messages, and two
+  // approvals of one pause would run the approved action twice. This covers one
+  // server process; several sharing a database need a database lock as well.
+  const claimThread = (app: string, thread_id: string) => {
+    const id = \`\${app}:\${thread_id}\`;
+    if (running.has(id)) throw httpError(409, \`Thread "\${thread_id}" already has a run in progress\`);
+    running.add(id);
+    return () => running.delete(id);
+  };
+
   // A thread that never ran still has a snapshot (values: {}); a checkpoint
   // (createdAt) is what says it exists.
   const getThread = async (app: AppGraph, thread_id: string) => {
@@ -763,16 +775,21 @@ ${entries}${ragEntry}
     const thread_id = validateThreadId(body.thread_id);
 
     const config = { configurable: { thread_id } };
-    const result = await invokeWithTimeout(app, { messages }, config);
-    const last = result.messages.at(-1);
-    return reply.send({
-      thread_id,
-      messages: result.messages,
-      structuredResponse: (result as Record<string, unknown>).structuredResponse ?? null,
-      lastMessage: last?.text,
-      // Non-empty = paused for approval; answer via POST /:app/resume.
-      interrupts: pendingInterrupts(await app.getState(config)),
-    });
+    const release = claimThread(req.params.app, thread_id);
+    try {
+      const result = await invokeWithTimeout(app, { messages }, config);
+      const last = result.messages.at(-1);
+      return reply.send({
+        thread_id,
+        messages: result.messages,
+        structuredResponse: (result as Record<string, unknown>).structuredResponse ?? null,
+        lastMessage: last?.text,
+        // Non-empty = paused for approval; answer via POST /:app/resume.
+        interrupts: pendingInterrupts(await app.getState(config)),
+      });
+    } finally {
+      release();
+    }
   });
 
   server.post<{ Params: { app: string } }>("/:app/stream", async (req, reply) => {
@@ -780,6 +797,9 @@ ${entries}${ragEntry}
     const body = (req.body ?? {}) as { messages?: unknown; thread_id?: unknown };
     const messages = validateMessages(body.messages);
     const thread_id = validateThreadId(body.thread_id);
+
+    // Before the headers go out, so a busy thread is still a plain 409.
+    const release = claimThread(req.params.app, thread_id);
 
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -813,6 +833,7 @@ ${entries}${ragEntry}
       req.log.error(err);
       send({ type: "error", content: err instanceof Error ? err.message : "Stream failed" });
     } finally {
+      release();
       reply.raw.end();
     }
   });
@@ -824,24 +845,31 @@ ${entries}${ragEntry}
     if (body.thread_id === undefined) throw httpError(400, '"thread_id" is required');
     const thread_id = validateThreadId(body.thread_id);
 
-    // Resuming a thread that isn't paused is a silent no-op — refuse it so an
-    // approval UI can't report "approved" for something that never waited.
-    const state = await getThread(app, thread_id);
-    if (pendingInterrupts(state).length === 0) {
-      throw httpError(409, \`Thread "\${thread_id}" is not waiting for a decision\`);
-    }
-    const resume = resumeValue(state, body);
+    // Claimed before the state is read, so no other approval can slip in
+    // between the check below and the run.
+    const release = claimThread(req.params.app, thread_id);
+    try {
+      // Resuming a thread that isn't paused is a silent no-op — refuse it so an
+      // approval UI can't report "approved" for something that never waited.
+      const state = await getThread(app, thread_id);
+      if (pendingInterrupts(state).length === 0) {
+        throw httpError(409, \`Thread "\${thread_id}" is not waiting for a decision\`);
+      }
+      const resume = resumeValue(state, body);
 
-    const config = { configurable: { thread_id } };
-    const result = await invokeWithTimeout(app, new Command({ resume }), config);
-    const last = result.messages.at(-1);
-    return reply.send({
-      thread_id,
-      messages: result.messages,
-      lastMessage: last?.text,
-      // A resumed run can pause again (e.g. a second approval).
-      interrupts: pendingInterrupts(await app.getState(config)),
-    });
+      const config = { configurable: { thread_id } };
+      const result = await invokeWithTimeout(app, new Command({ resume }), config);
+      const last = result.messages.at(-1);
+      return reply.send({
+        thread_id,
+        messages: result.messages,
+        lastMessage: last?.text,
+        // A resumed run can pause again (e.g. a second approval).
+        interrupts: pendingInterrupts(await app.getState(config)),
+      });
+    } finally {
+      release();
+    }
   });
 
   server.get<{ Params: { app: string; threadId: string } }>("/:app/threads/:threadId", async (req, reply) => {

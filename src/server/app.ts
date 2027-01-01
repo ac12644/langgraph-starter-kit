@@ -57,25 +57,27 @@ export const asApp = (graph: unknown) => graph as AppGraph;
  * With a customer, their id goes to the tools as `configurable.customer_id` and
  * into the prefix, so one customer can't open another's thread.
  */
-function scopeThreads(name: string, app: AppGraph, customer?: string): AppGraph {
+function scopeThreads(name: string, app: AppGraph, customer?: string) {
   const prefix = customer ? `${name}@${encodeURIComponent(customer)}` : name;
+  const scopedId = (thread_id: unknown) => `${prefix}:${thread_id}`;
   const scope = (config: unknown) => {
     const c = (config ?? {}) as { configurable?: Record<string, unknown> };
     return {
       ...c,
       configurable: {
         ...c.configurable,
-        thread_id: `${prefix}:${c.configurable?.thread_id}`,
+        thread_id: scopedId(c.configurable?.thread_id),
         ...(customer ? { customer_id: customer } : {}),
       },
     };
   };
-  return {
+  const scoped: AppGraph = {
     invoke: (input, config) => app.invoke(input, scope(config)),
     stream: (input, config) => app.stream(input, scope(config)),
     getState: (config) => app.getState(scope(config)),
     getStateHistory: (config) => app.getStateHistory(scope(config)),
   };
+  return { ...scoped, scopedId };
 }
 
 export interface BuildServerOptions {
@@ -159,6 +161,25 @@ export function buildServer(
     return scopeThreads(name, apps[name], req.headers["x-customer-id"]?.toString().trim());
   }
 
+  const running = new Set<string>();
+
+  /**
+   * Claims a thread for one run and returns the function that releases it.
+   * Two runs on one thread overwrite each other's messages, and two approvals
+   * of one pause would run the approved action twice (#60).
+   *
+   * ponytail: in-process, so it covers one server. Several servers sharing a
+   * Postgres need a database lock (e.g. pg_advisory_lock) as well.
+   */
+  function claimThread(app: ReturnType<typeof getApp>, thread_id: string): () => void {
+    const id = app.scopedId(thread_id);
+    if (running.has(id)) {
+      throw httpError(409, `Thread "${thread_id}" already has a run in progress`);
+    }
+    running.add(id);
+    return () => running.delete(id);
+  }
+
   // -- Routes --
 
   server.post<{ Params: { app: string } }>("/:app/invoke", async (req, reply) => {
@@ -168,16 +189,21 @@ export function buildServer(
     const thread_id = validateThreadId(body.thread_id);
 
     const config = { configurable: { thread_id } };
-    const result = await invokeWithTimeout(app, { messages }, config);
+    const release = claimThread(app, thread_id);
+    try {
+      const result = await invokeWithTimeout(app, { messages }, config);
 
-    return reply.send({
-      thread_id,
-      messages: result.messages,
-      structuredResponse: (result as Record<string, unknown>).structuredResponse ?? null,
-      lastMessage: lastMessageContent(result.messages),
-      // Non-empty = paused for approval; answer via POST /:app/resume.
-      interrupts: pendingInterrupts(await app.getState(config)),
-    });
+      return reply.send({
+        thread_id,
+        messages: result.messages,
+        structuredResponse: (result as Record<string, unknown>).structuredResponse ?? null,
+        lastMessage: lastMessageContent(result.messages),
+        // Non-empty = paused for approval; answer via POST /:app/resume.
+        interrupts: pendingInterrupts(await app.getState(config)),
+      });
+    } finally {
+      release();
+    }
   });
 
   server.post<{ Params: { app: string } }>("/:app/stream", async (req, reply) => {
@@ -185,6 +211,9 @@ export function buildServer(
     const body = parseBody<InvokeBody>(req.body);
     const messages = validateMessages(body.messages);
     const thread_id = validateThreadId(body.thread_id);
+
+    // Before the headers go out, so a busy thread is still a plain 409.
+    const release = claimThread(app, thread_id);
 
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -244,6 +273,7 @@ export function buildServer(
       const msg = err instanceof Error ? err.message : "Stream failed";
       send({ type: "error", content: msg });
     } finally {
+      release();
       reply.raw.end();
     }
   });
@@ -257,25 +287,32 @@ export function buildServer(
     }
     const thread_id = validateThreadId(body.thread_id);
 
-    // Without this check a Command sent to a thread that isn't paused is a
-    // silent no-op that still returns 200 — an approval UI would report
-    // "approved" for something that was never waiting.
-    const state = await getThread(app, thread_id);
-    if (pendingInterrupts(state).length === 0) {
-      throw httpError(409, `Thread "${thread_id}" is not waiting for a decision`);
+    // Claimed before the state is read: the check below is only safe if no
+    // other approval can slip in between it and the run.
+    const release = claimThread(app, thread_id);
+    try {
+      // Without this check a Command sent to a thread that isn't paused is a
+      // silent no-op that still returns 200 — an approval UI would report
+      // "approved" for something that was never waiting.
+      const state = await getThread(app, thread_id);
+      if (pendingInterrupts(state).length === 0) {
+        throw httpError(409, `Thread "${thread_id}" is not waiting for a decision`);
+      }
+      const resume = resumeValue(state, body);
+
+      const config = { configurable: { thread_id } };
+      const result = await invokeWithTimeout(app, new Command({ resume }), config);
+
+      return reply.send({
+        thread_id,
+        messages: result.messages,
+        lastMessage: lastMessageContent(result.messages),
+        // A resumed run can pause again (e.g. a second approval).
+        interrupts: pendingInterrupts(await app.getState(config)),
+      });
+    } finally {
+      release();
     }
-    const resume = resumeValue(state, body);
-
-    const config = { configurable: { thread_id } };
-    const result = await invokeWithTimeout(app, new Command({ resume }), config);
-
-    return reply.send({
-      thread_id,
-      messages: result.messages,
-      lastMessage: lastMessageContent(result.messages),
-      // A resumed run can pause again (e.g. a second approval).
-      interrupts: pendingInterrupts(await app.getState(config)),
-    });
   });
 
   server.get<{ Params: { app: string; threadId: string } }>(
