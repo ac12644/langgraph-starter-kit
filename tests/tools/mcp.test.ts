@@ -112,6 +112,64 @@ describe("MCP config", () => {
     }
   });
 
+  it("skips servers that never reply, stops their processes and loads the others", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-"));
+    tempDirs.push(dir);
+    // Runs, but never answers. Writes its pid on start, so the test can look for it.
+    const silentScript = join(dir, "silent.mjs");
+    writeFileSync(
+      silentScript,
+      `import { appendFileSync } from "node:fs";
+appendFileSync(process.argv[2], process.pid + "\\n");
+setInterval(() => {}, 1000);`,
+      "utf8",
+    );
+    const pidFile = join(dir, "pids.txt");
+    const silent = { transport: "stdio", command: process.execPath, args: [silentScript, pidFile] };
+    const configPath = join(dir, "mcp-silent.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        silentA: silent,
+        silentB: silent,
+        good: { transport: "stdio", command: process.execPath, args: [writeMockMcpServer(dir, "ping")] },
+      }),
+    );
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { loadMcpTools } = await import("../../src/tools/mcp");
+    const timeoutMs = 4_000;
+    const start = Date.now();
+    const result = await loadMcpTools(configPath, timeoutMs);
+
+    try {
+      // Less than two limits: the silent servers don't add up.
+      expect(Date.now() - start).toBeLessThan(timeoutMs * 2);
+      expect(result.tools.map((t) => t.name)).toEqual(["ping"]);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("silentA"));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("silentB"));
+
+      const isRunning = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      await vi.waitFor(
+        () => {
+          const pids = readFileSync(pidFile, "utf8").trim().split("\n").map(Number);
+          expect(pids.length).toBeGreaterThanOrEqual(2);
+          expect(pids.filter(isRunning)).toEqual([]);
+        },
+        { timeout: 5_000 },
+      );
+    } finally {
+      await result.client?.close();
+    }
+  }, 20_000);
+
   it("still throws on duplicate tool names across working servers", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mcp-"));
     tempDirs.push(dir);
