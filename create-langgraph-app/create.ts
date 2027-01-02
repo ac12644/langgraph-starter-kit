@@ -1379,14 +1379,28 @@ import { tool } from "@langchain/core/tools";
 import type { Embeddings } from "@langchain/core/embeddings";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 
+export type RagDocument = string | {
+  pageContent: string;
+  metadata?: Record<string, unknown>;
+};
+
+export interface RetrievedChunk {
+  content: string;
+  metadata: Record<string, unknown>;
+}
+
 /** In-memory vector store — no external database required. */
 export interface InMemoryVectorStore {
   size: number;
   search: (query: string, k?: number) => Promise<string[]>;
+  searchWithMetadata?: (query: string, k?: number) => Promise<RetrievedChunk[]>;
 }
 
-interface Chunk {
-  content: string;
+interface SourceAwareVectorStore extends InMemoryVectorStore {
+  searchWithMetadata: NonNullable<InMemoryVectorStore["searchWithMetadata"]>;
+}
+
+interface Chunk extends RetrievedChunk {
   embedding: number[];
 }
 
@@ -1404,36 +1418,55 @@ function cosineSimilarity(a: number[], b: number[]): number {
 
 export async function buildVectorStore(
   embeddings: Embeddings,
-  documents: string[],
+  documents: RagDocument[],
   chunkSize = 500,
   chunkOverlap = 100,
-): Promise<InMemoryVectorStore> {
+): Promise<SourceAwareVectorStore> {
   const splitter = new RecursiveCharacterTextSplitter({ chunkSize, chunkOverlap });
-  const docs = await splitter.createDocuments(documents);
+  const textsWithMetadata = documents.map((document) => typeof document === "string"
+    ? { pageContent: document, metadata: {} }
+    : document);
+  const docs = await splitter.createDocuments(
+    textsWithMetadata.map((document) => document.pageContent),
+    textsWithMetadata.map((document) => document.metadata ?? {}),
+  );
   const texts = docs.map((d) => d.pageContent);
   const vectors = await embeddings.embedDocuments(texts);
-  const chunks: Chunk[] = texts.map((content, i) => ({ content, embedding: vectors[i] }));
+  const chunks: Chunk[] = texts.map((content, i) => ({
+    content,
+    embedding: vectors[i],
+    metadata: docs[i].metadata,
+  }));
+
+  async function searchWithMetadata(query: string, k = 4): Promise<RetrievedChunk[]> {
+    if (chunks.length === 0) return [];
+    const queryVector = await embeddings.embedQuery(query);
+    return chunks
+      .map((chunk) => ({ chunk, score: cosineSimilarity(queryVector, chunk.embedding) }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, k)
+      .map(({ chunk }) => ({ content: chunk.content, metadata: { ...chunk.metadata } }));
+  }
 
   return {
     size: chunks.length,
-    search: async (query: string, k = 4) => {
-      if (chunks.length === 0) return [];
-      const queryVector = await embeddings.embedQuery(query);
-      return chunks
-        .map((c) => ({ content: c.content, score: cosineSimilarity(queryVector, c.embedding) }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, k)
-        .map((c) => c.content);
-    },
+    search: async (query, k) => (await searchWithMetadata(query, k)).map((chunk) => chunk.content),
+    searchWithMetadata,
   };
 }
 
 export function createRetrievalTool(vectorStore: InMemoryVectorStore) {
   return tool(
     async ({ query, k }) => {
-      const results = await vectorStore.search(query, k);
+      // Adapters using the original text-only search contract still work.
+      const results: RetrievedChunk[] = vectorStore.searchWithMetadata
+        ? await vectorStore.searchWithMetadata(query, k)
+        : (await vectorStore.search(query, k)).map((content) => ({ content, metadata: {} }));
       if (results.length === 0) return "No relevant documents found. Try rephrasing.";
-      return results.map((r, i) => "[" + (i + 1) + "] " + r).join("\\n\\n");
+      return results.map(({ content, metadata }, i) => {
+        const source = typeof metadata.source === "string" ? metadata.source.trim() : "";
+        return "[" + (i + 1) + "] " + (source ? "(source: " + source + ") " : "") + content;
+      }).join("\\n\\n");
     },
     {
       name: "search_knowledge_base",
@@ -1448,10 +1481,10 @@ export function createRetrievalTool(vectorStore: InMemoryVectorStore) {
 }
 
 /** Replace these with your own documents. */
-export const SAMPLE_DOCS = [
-  "LangGraph is a framework for building stateful, multi-actor applications with LLMs. It uses a graph architecture where nodes are computational steps and edges define the flow between them. Key features include persistence via checkpointing, streaming, and human-in-the-loop workflows.",
-  "The supervisor pattern uses a central coordinator that routes tasks to specialized worker agents and aggregates their results. Workers are stateless and run in isolated context windows, so the supervisor only sees each worker's final answer.",
-  "The swarm pattern lets peer agents hand off control to each other with transfer tools. Each agent is a graph node, and the active agent persists across turns, so a conversation resumes with whichever agent last held it.",
+export const SAMPLE_DOCS: RagDocument[] = [
+  { pageContent: "LangGraph is a framework for building stateful, multi-actor applications with LLMs. It uses a graph architecture where nodes are computational steps and edges define the flow between them. Key features include persistence via checkpointing, streaming, and human-in-the-loop workflows.", metadata: { source: "langgraph-overview" } },
+  { pageContent: "The supervisor pattern uses a central coordinator that routes tasks to specialized worker agents and aggregates their results. Workers are stateless and run in isolated context windows, so the supervisor only sees each worker's final answer.", metadata: { source: "supervisor-pattern" } },
+  { pageContent: "The swarm pattern lets peer agents hand off control to each other with transfer tools. Each agent is a graph node, and the active agent persists across turns, so a conversation resumes with whichever agent last held it.", metadata: { source: "swarm-pattern" } },
 ];
 `,
     });
@@ -1466,12 +1499,13 @@ import {
   createRetrievalTool,
   SAMPLE_DOCS,
   type InMemoryVectorStore,
+  type RagDocument,
 } from "../tools/rag";
 
 let _vectorStore: InMemoryVectorStore | null = null;
 
 /** Indexes the documents once; later calls reuse the same store. */
-export async function initRagStore(documents: string[] = SAMPLE_DOCS): Promise<InMemoryVectorStore> {
+export async function initRagStore(documents: RagDocument[] = SAMPLE_DOCS): Promise<InMemoryVectorStore> {
   if (!_vectorStore) {
     const embeddings = await createEmbeddings();
     _vectorStore = await buildVectorStore(embeddings, documents);
@@ -1493,6 +1527,7 @@ export async function createRagApp(vectorStore?: InMemoryVectorStore) {
       "ALWAYS search the knowledge base before answering questions.",
       "Base your answers on the retrieved documents. If they do not contain",
       "the answer, say so clearly rather than guessing.",
+      "Cite the source name shown with each passage you use, e.g. (source: refund-policy.md).",
     ].join("\\n"),
     checkpointer: new MemorySaver(),
   });

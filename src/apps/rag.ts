@@ -7,6 +7,7 @@ import {
   createRetrievalTool,
   SAMPLE_DOCS,
   type InMemoryVectorStore,
+  type RagDocument,
 } from "../tools/rag";
 
 let _vectorStore: InMemoryVectorStore | null = null;
@@ -16,7 +17,7 @@ let _vectorStore: InMemoryVectorStore | null = null;
  * Call this before creating the RAG app. Safe to call multiple times.
  */
 export async function initRagStore(
-  customDocs?: string[],
+  customDocs?: RagDocument[],
 ): Promise<InMemoryVectorStore> {
   if (_vectorStore) return _vectorStore;
 
@@ -46,7 +47,7 @@ export async function createRagApp(vectorStore?: InMemoryVectorStore) {
       "ALWAYS search the knowledge base before answering questions.",
       "Base your answers on the retrieved documents. If the knowledge base",
       "doesn't contain relevant information, say so clearly.",
-      "Cite which parts of the retrieved context support your answer.",
+      "Cite the source name shown with each passage you use, e.g. (source: refund-policy.md).",
     ].join("\n"),
     checkpointer: await getCheckpointer(),
   });

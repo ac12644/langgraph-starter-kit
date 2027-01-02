@@ -75,7 +75,7 @@ Replace `SAMPLE_DOCS` in `src/tools/rag.ts` with your own content, or call `init
 
 ## Customizing
 
-- **Custom documents** — Pass your own docs to `initRagStore(["doc1", "doc2"])`
+- **Custom documents** — Pass your own docs to `initRagStore(["doc1", "doc2"])`. To let the agent cite named sources, pass `{ pageContent: "Refunds within 30 days.", metadata: { source: "refund-policy.md" } }` instead of a plain string. Named sources appear beside retrieved passages; unlabeled strings remain supported. Existing text-only `search()` callers still receive strings. Use `searchWithMetadata()` when you need both the passage and metadata.
 - **External vector store** — Replace `InMemoryVectorStore` with Pinecone, Weaviate, or pgvector
 - **Chunk settings** — Adjust `chunkSize` and `chunkOverlap` in `buildVectorStore()`
 - **Embeddings** — Automatically uses the right provider (OpenAI, Google, or Ollama)

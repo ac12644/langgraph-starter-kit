@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { buildVectorStore } from "../../src/tools/rag";
+import { buildVectorStore, createRetrievalTool } from "../../src/tools/rag";
 import type { Embeddings } from "@langchain/core/embeddings";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -43,6 +43,42 @@ async function loadGeneratedRag() {
 }
 
 describe("RAG kit and scaffolder parity", () => {
+  it("preserves and renders the same source metadata in both implementations", async () => {
+    const generated = await loadGeneratedRag();
+    const documents = [
+      { pageContent: "alpha document", metadata: { source: "alpha.md" } },
+      "beta document",
+      { pageContent: "zero document", metadata: { source: "zero.md" } },
+    ];
+    const kitStore = await buildVectorStore(createParityEmbeddings(), documents, 1_000, 0);
+    const scaffoldedStore = await generated.buildVectorStore(createParityEmbeddings(), documents, 1_000, 0);
+    const expected = [
+      { content: "alpha document", metadata: { source: "alpha.md" } },
+      { content: "beta document", metadata: {} },
+      { content: "zero document", metadata: { source: "zero.md" } },
+    ];
+    const kitResults = await kitStore.searchWithMetadata("alpha", 3);
+    expect(kitResults.map(({ content, metadata }) => ({
+      content,
+      metadata: metadata.source ? { source: metadata.source } : {},
+    }))).toEqual(expected);
+    await expect(scaffoldedStore.searchWithMetadata("alpha", 3)).resolves.toEqual(kitResults);
+
+    const query = { query: "alpha", k: 3 };
+    const kitOutput = await createRetrievalTool(kitStore).invoke(query);
+    const generatedOutput = await generated.createRetrievalTool(scaffoldedStore).invoke(query);
+    expect(kitOutput).toBe("[1] (source: alpha.md) alpha document\n\n[2] beta document\n\n[3] (source: zero.md) zero document");
+    expect(generatedOutput).toBe(kitOutput);
+  });
+
+  it("keeps tools backed by text-only vector stores compatible", async () => {
+    const generated = await loadGeneratedRag();
+    const legacyStore = { size: 1, search: async () => ["old text-only adapter"] };
+    const query = { query: "legacy", k: 1 };
+    await expect(createRetrievalTool(legacyStore).invoke(query)).resolves.toBe("[1] old text-only adapter");
+    await expect(generated.createRetrievalTool(legacyStore).invoke(query)).resolves.toBe("[1] old text-only adapter");
+  });
+
   it("returns identical rankings, including zero-vector documents", async () => {
     const generated = await loadGeneratedRag();
     const documents = ["zero vector document", "alpha document", "beta document"];
