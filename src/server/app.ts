@@ -2,7 +2,13 @@ import { timingSafeEqual } from "node:crypto";
 import { fastify, type FastifyError, type FastifyServerOptions, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { Command } from "@langchain/langgraph";
 import { AIMessageChunk, BaseMessage } from "@langchain/core/messages";
-import { httpError, validateMessages, validateThreadId } from "./validation";
+import {
+  httpError,
+  validateHistoryBefore,
+  validateHistoryLimit,
+  validateMessages,
+  validateThreadId,
+} from "./validation";
 import { getThread, pendingInterrupts, resumeValue, type ThreadState } from "./threads";
 
 // This module deliberately imports nothing from config/env, so tests can build
@@ -28,6 +34,11 @@ interface StreamEvent {
   thread_id?: string;
 }
 
+export interface HistoryOptions {
+  limit?: number;
+  before?: { configurable?: { thread_id?: string; checkpoint_id?: string } };
+}
+
 /**
  * The routes only need this structural slice of a compiled graph. The apps
  * are a mix of `createAgent` agents and a custom StateGraph (swarm), whose
@@ -43,7 +54,7 @@ export interface AppGraph {
     config?: unknown
   ): Promise<AsyncIterable<[unknown, { langgraph_node?: string } | undefined]>>;
   getState(config: unknown): Promise<ThreadState | undefined>;
-  getStateHistory(config: unknown): AsyncIterable<ThreadState>;
+  getStateHistory(config: unknown, options?: HistoryOptions): AsyncIterable<ThreadState>;
 }
 
 export const asApp = (graph: unknown) => graph as AppGraph;
@@ -75,7 +86,11 @@ function scopeThreads(name: string, app: AppGraph, customer?: string) {
     invoke: (input, config) => app.invoke(input, scope(config)),
     stream: (input, config) => app.stream(input, scope(config)),
     getState: (config) => app.getState(scope(config)),
-    getStateHistory: (config) => app.getStateHistory(scope(config)),
+    getStateHistory: (config, options) =>
+      app.getStateHistory(
+        scope(config),
+        options?.before ? { ...options, before: scope(options.before) } : options
+      ),
   };
   return { ...scoped, scopedId };
 }
@@ -315,17 +330,43 @@ export function buildServer(
     }
   });
 
-  server.get<{ Params: { app: string; threadId: string } }>(
+  server.get<{
+    Params: { app: string; threadId: string };
+    Querystring: { limit?: unknown; before?: unknown };
+  }>(
     "/:app/threads/:threadId/history",
     async (req, reply) => {
       const app = getApp(req);
+      const limit = validateHistoryLimit(req.query.limit);
+      const before = validateHistoryBefore(req.query.before);
       const config = { configurable: { thread_id: req.params.threadId } };
 
       await getThread(app, req.params.threadId);
 
-      const states: Record<string, unknown>[] = [];
-      for await (const snapshot of app.getStateHistory(config)) {
+      const historyOptions: HistoryOptions = {
+        limit,
+        ...(before
+          ? {
+              before: {
+                configurable: {
+                  thread_id: req.params.threadId,
+                  checkpoint_id: before,
+                },
+              },
+            }
+          : {}),
+      };
+
+      const states: {
+        checkpointId: string | null;
+        values: unknown;
+        next: string[];
+        tasks: unknown[];
+        createdAt: string | null;
+      }[] = [];
+      for await (const snapshot of app.getStateHistory(config, historyOptions)) {
         states.push({
+          checkpointId: snapshot.config?.configurable?.checkpoint_id ?? null,
           values: snapshot.values ?? null,
           next: snapshot.next ?? [],
           tasks: snapshot.tasks ?? [],
@@ -333,7 +374,8 @@ export function buildServer(
         });
       }
 
-      return reply.send({ history: states });
+      const nextBefore = states.length === limit ? (states.at(-1)?.checkpointId ?? null) : null;
+      return reply.send({ history: states, nextBefore });
     }
   );
 

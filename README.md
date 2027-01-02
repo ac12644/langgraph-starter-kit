@@ -323,7 +323,7 @@ LANGSMITH_PROJECT=langgraph-starter-kit
 | `/:app/stream` | POST | SSE token streaming |
 | `/:app/resume` | POST | Resume paused graph (HITL); 409 if nothing is pending or the thread is already running |
 | `/:app/threads/:id` | GET | Get thread state; 404 if the thread doesn't exist |
-| `/:app/threads/:id/history` | GET | Full state history; 404 if the thread doesn't exist |
+| `/:app/threads/:id/history` | GET | Paginated state history (`?limit=20`, max `100`; pass `?before=<checkpointId>` using `nextBefore` for older checkpoints); 404 if the thread doesn't exist |
 | `/health` | GET | Health check |
 
 When `API_KEY` is set, send `-H "Authorization: Bearer $API_KEY"` with every request except `/health`.
