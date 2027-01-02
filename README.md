@@ -277,12 +277,71 @@ curl -X POST http://localhost:3000/support/invoke \
 
 ## Streaming
 
-Every app supports SSE for real-time token streaming:
+Every app supports Server-Sent Events (SSE) for real-time streaming:
 
 ```bash
 curl -N http://localhost:3000/supervisor/stream \
   -H "Content-Type: application/json" \
   -d '{"messages": [{"role": "user", "content": "what is 2+2?"}]}'
+```
+
+Each event is emitted as an unnamed SSE `data:` frame containing a JSON object (`data: {...}\n\n`):
+
+| `type` | Fields | When it is sent |
+|---|---|---|
+| `token` | `type`, `content` (`string`), `node` (`string`) | For each non-empty text chunk from an `AIMessageChunk` (empty/reasoning-only chunks are omitted) |
+| `message` | `type`, `content` (`unknown`), `node` (`string`) | For non-`AIMessageChunk` messages with a `content` field (such as tool outputs) |
+| `interrupt` | `type`, `content` (`{ id, value }[]`), `thread_id` (`string`) | Before `done` when the run pauses for human-in-the-loop approval |
+| `done` | `type`, `thread_id` (`string`) | Once the run finishes cleanly (including after an `interrupt`) |
+| `error` | `type`, `content` (`string`) | When a runtime error or `RUN_TIMEOUT_MS` timeout occurs after streaming has started |
+
+> **Error handling:** Pre-stream failures (invalid body, unknown app, or `409` when a thread already has a run in progress) return normal HTTP `4xx` JSON responses. Once the stream starts, HTTP status `200` and `Content-Type: text/event-stream` have already been sent, so any subsequent failure arrives as an `{"type": "error", "content": "..."}` event over the `200` response.
+
+**Sample output:**
+
+```text
+data: {"type":"token","content":"2","node":"model"}
+
+data: {"type":"token","content":" + 2 = 4.","node":"model"}
+
+data: {"type":"done","thread_id":"a1b2c3d4-e5f6-7890-abcd-ef1234567890"}
+```
+
+**Reading the stream in JavaScript/TypeScript:**
+
+Use `fetch` rather than `EventSource` — `EventSource` only supports `GET` requests, while `/:app/stream` is a `POST` route:
+
+```typescript
+const res = await fetch("http://localhost:3000/supervisor/stream", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    messages: [{ role: "user", content: "what is 2+2?" }],
+  }),
+});
+
+if (!res.ok || !res.body) {
+  throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+}
+
+const reader = res.body.getReader();
+const decoder = new TextDecoder();
+let buffer = "";
+
+while (true) {
+  const { done, value } = await reader.read();
+  if (done) break;
+  buffer += decoder.decode(value, { stream: true });
+
+  const frames = buffer.split("\n\n");
+  buffer = frames.pop() ?? "";
+  for (const frame of frames) {
+    if (!frame.startsWith("data: ")) continue;
+    const event = JSON.parse(frame.slice(6));
+    if (event.type === "token") process.stdout.write(event.content);
+    if (event.type === "error") throw new Error(event.content);
+  }
+}
 ```
 
 ## MCP Integration
