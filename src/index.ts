@@ -2,6 +2,7 @@ import "./config/env";
 import { Command } from "@langchain/langgraph";
 import type { BaseMessage } from "@langchain/core/messages";
 import { loadMcpTools } from "./tools/mcp";
+import { closeCheckpointer } from "./config/checkpointer";
 import { createSwarmApp } from "./apps/swarm";
 import { createSupervisorApp } from "./apps/supervisor";
 import { createInterruptApp } from "./apps/interrupt";
@@ -32,7 +33,11 @@ async function runDemo(name: string, fn: () => Promise<void>): Promise<void> {
 }
 
 async function run(): Promise<void> {
-  const { tools: mcpTools } = await loadMcpTools();
+  let mcpClient: { close(): Promise<void> } | null = null;
+  try {
+    const mcp = await loadMcpTools();
+    mcpClient = mcp.client;
+    const mcpTools = mcp.tools;
 
   const swarmApp = await createSwarmApp(mcpTools);
   const supervisorApp = await createSupervisorApp(mcpTools);
@@ -150,6 +155,10 @@ async function run(): Promise<void> {
       console.log("interrupt:", lastContent(resumed.messages));
     }
   });
+  } finally {
+    await mcpClient?.close();
+    await closeCheckpointer();
+  }
 }
 
 run().catch((err: unknown) => {
