@@ -37,8 +37,10 @@ graph TD
 
 | Tool | Description |
 |---|---|
-| `web_search` | DuckDuckGo instant answer API (no API key needed) |
+| `web_search` | Tavily web search — returns title, URL, and snippet per result (needs `TAVILY_API_KEY`) |
 | `scrape_url` | Fetch and extract text from any URL |
+
+`web_search` calls the Tavily Search API. Set `TAVILY_API_KEY` in `.env` (free tier available at [tavily.com](https://tavily.com); see `.env.example`). Without a key it returns a clear "not configured" message instead of results. HTTP errors, non-JSON responses, and network failures are returned to the model as readable messages rather than thrown exceptions.
 
 ## Usage
 
@@ -56,6 +58,6 @@ curl -X POST http://localhost:3000/researcher/invoke \
 
 ## Customizing
 
-- Replace `web_search` with a paid API (Tavily, Serper, SerpAPI) for better results
+- Swap Tavily in `web_search` for another provider (Brave, Serper, SerpAPI) if you prefer a different search backend
 - Add more specialized researchers (e.g., one for academic papers, one for news)
 - Add a `fact_checker` agent between researcher and writer
