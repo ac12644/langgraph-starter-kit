@@ -300,12 +300,22 @@ Each event is emitted as an unnamed SSE `data:` frame containing a JSON object (
 **Sample output:**
 
 ```text
-data: {"type":"token","content":"2","node":"model"}
+data: {"type":"message","content":"4","node":"tools"}
 
-data: {"type":"token","content":" + 2 = 4.","node":"model"}
+data: {"type":"token","content":"2 + 2","node":"model_request"}
 
-data: {"type":"done","thread_id":"a1b2c3d4-e5f6-7890-abcd-ef1234567890"}
+data: {"type":"token","content":" = 4.","node":"model_request"}
+
+data: {"type":"message","content":"2 + 2 = 4.","node":"tools"}
+
+data: {"type":"token","content":"2 + 2","node":"model_request"}
+
+data: {"type":"token","content":" = 4.","node":"model_request"}
+
+data: {"type":"done","thread_id":"d74ef90b-3254-40ff-91aa-7b636c1aea01"}
 ```
+
+The exact text and token splits depend on your model. `supervisor` streams its worker's answer as well as its own, both with `node` set to `model_request`, so the same text can appear twice. If you only need the final answer, use `lastMessage` from `/:app/invoke`.
 
 **Reading the stream in JavaScript/TypeScript:**
 
