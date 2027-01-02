@@ -18,6 +18,9 @@ export function httpError(status: number, message: string): Error & { statusCode
  */
 const CLIENT_ROLES = ["user", "assistant"];
 
+/** The longest thread id a URL param can carry cleanly. */
+export const MAX_THREAD_ID_LENGTH = 100;
+
 /**
  * Validates the `messages` array before it reaches LangGraph. Without this a
  * malformed body (e.g. `"messages": "hi"`) is silently coerced into a message
@@ -42,6 +45,9 @@ export function validateMessages(raw: unknown): { role: string; content: string 
     if (!CLIENT_ROLES.includes(role)) {
       throw httpError(400, `messages[${i}].role must be one of: ${CLIENT_ROLES.join(", ")}`);
     }
+    if (content.trim() === "") {
+      throw httpError(400, `messages[${i}].content must not be empty`);
+    }
     return { role, content };
   });
 }
@@ -56,6 +62,9 @@ export function validateThreadId(raw: unknown): string {
   if (raw === undefined) return randomUUID();
   if (typeof raw !== "string" || raw.trim() === "") {
     throw httpError(400, '"thread_id" must be a non-empty string');
+  }
+  if (raw.length > MAX_THREAD_ID_LENGTH) {
+    throw httpError(400, `"thread_id" must be at most ${MAX_THREAD_ID_LENGTH} characters`);
   }
   return raw;
 }

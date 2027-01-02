@@ -684,6 +684,9 @@ function validateMessages(raw: unknown): { role: string; content: string }[] {
     if (!CLIENT_ROLES.includes(role)) {
       throw httpError(400, \`messages[\${i}].role must be one of: \${CLIENT_ROLES.join(", ")}\`);
     }
+    if (content.trim() === "") {
+      throw httpError(400, \`messages[\${i}].content must not be empty\`);
+    }
     return { role, content };
   });
 }
@@ -698,10 +701,15 @@ function validateThreadId(raw: unknown): string {
   if (typeof raw !== "string" || raw.trim() === "") {
     throw httpError(400, '"thread_id" must be a non-empty string');
   }
+  if (raw.length > 100) {
+    throw httpError(400, '"thread_id" must be at most 100 characters');
+  }
   return raw;
 }
 
-const server = fastify({ logger: { level: LOG_LEVEL } });
+// Long route params reach validateThreadId (and get its clear 400) instead
+// of being rejected by the router's default 100-character limit with a 414.
+const server = fastify({ logger: { level: LOG_LEVEL }, routerOptions: { maxParamLength: 4096 } });
 
 server.setErrorHandler(async (error: FastifyError, req: FastifyRequest, reply: FastifyReply) => {
   const status = error.statusCode ?? 500;
@@ -727,13 +735,33 @@ if (API_KEY) {
 const timeoutSignal = () => (RUN_TIMEOUT_MS ? AbortSignal.timeout(RUN_TIMEOUT_MS) : undefined);
 const timedOut = () => httpError(504, \`Run timed out after \${RUN_TIMEOUT_MS}ms\`);
 
+/** A provider's HTTP status, when an SDK error carries one. */
+function providerStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const e = err as { status?: unknown; statusCode?: unknown; response?: { status?: unknown } };
+  for (const value of [e.status, e.statusCode, e.response?.status]) {
+    if (typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+/** Turns a provider rate limit into a 429 the client can act on. */
+function providerError(err: unknown): unknown {
+  if (providerStatus(err) === 429) {
+    return httpError(429, "Model provider rate limited the request (HTTP 429); retry later");
+  }
+  return err;
+}
+
 async function invokeWithTimeout(app: AppGraph, input: unknown, config: Record<string, unknown>) {
   const signal = timeoutSignal();
   try {
     return await app.invoke(input, { ...config, signal });
   } catch (err) {
     if (signal?.aborted) throw timedOut();
-    throw err;
+    throw providerError(err);
   }
 }
 
@@ -830,7 +858,8 @@ ${entries}${ragEntry}
       if (controller.signal.aborted) return;
       if (timeout?.aborted) return send({ type: "error", content: timedOut().message });
       req.log.error(err);
-      send({ type: "error", content: err instanceof Error ? err.message : "Stream failed" });
+      const mapped = providerError(err);
+      send({ type: "error", content: mapped instanceof Error ? mapped.message : "Stream failed" });
     } finally {
       release();
       reply.raw.end();
@@ -872,7 +901,8 @@ ${entries}${ragEntry}
   });
 
   server.get<{ Params: { app: string; threadId: string } }>("/:app/threads/:threadId", async (req, reply) => {
-    const state = await getThread(getApp(req.params.app), req.params.threadId);
+    const threadId = validateThreadId(req.params.threadId);
+    const state = await getThread(getApp(req.params.app), threadId);
     return reply.send({ values: state.values, next: state.next ?? [], tasks: state.tasks ?? [] });
   });
 
