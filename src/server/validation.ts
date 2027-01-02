@@ -59,3 +59,32 @@ export function validateThreadId(raw: unknown): string {
   }
   return raw;
 }
+
+export const DEFAULT_HISTORY_LIMIT = 20;
+export const MAX_HISTORY_LIMIT = 100;
+
+/**
+ * Validates the `?limit=` query parameter on thread history. Defaults to 20
+ * and caps at 100 so unbounded checkpoint lists can't blow up responses.
+ */
+export function validateHistoryLimit(raw: unknown): number {
+  if (raw === undefined) return DEFAULT_HISTORY_LIMIT;
+  const str = typeof raw === "number" ? String(raw) : raw;
+  if (typeof str !== "string" || !/^\d+$/.test(str)) {
+    throw httpError(400, `"limit" must be an integer between 1 and ${MAX_HISTORY_LIMIT}`);
+  }
+  const n = Number(str);
+  if (!Number.isSafeInteger(n) || n < 1 || n > MAX_HISTORY_LIMIT) {
+    throw httpError(400, `"limit" must be an integer between 1 and ${MAX_HISTORY_LIMIT}`);
+  }
+  return n;
+}
+
+/** Validates the optional `?before=` checkpoint cursor on thread history. */
+export function validateHistoryBefore(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw httpError(400, '"before" must be a non-empty checkpoint id');
+  }
+  return raw.trim();
+}

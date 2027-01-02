@@ -17,6 +17,7 @@ export interface ThreadState {
   next?: string[];
   tasks?: { interrupts?: RawInterrupt[] }[];
   createdAt?: string | null;
+  config?: { configurable?: { checkpoint_id?: string; [key: string]: unknown } };
 }
 
 interface HasState {

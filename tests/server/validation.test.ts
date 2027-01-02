@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { httpError, validateMessages, validateThreadId } from "../../src/server/validation";
+import {
+  DEFAULT_HISTORY_LIMIT,
+  MAX_HISTORY_LIMIT,
+  httpError,
+  validateHistoryBefore,
+  validateHistoryLimit,
+  validateMessages,
+  validateThreadId,
+} from "../../src/server/validation";
 
 /**
  * Regression tests for the request-validation helpers in the HTTP server.
@@ -103,5 +111,32 @@ describe("httpError", () => {
     const err = httpError(404, 'Unknown app: "nope"');
     expect(err.statusCode).toBe(404);
     expect(err.message).toContain("nope");
+  });
+});
+
+describe("validateHistoryLimit", () => {
+  it("defaults when omitted and accepts integers from 1 to max", () => {
+    expect(validateHistoryLimit(undefined)).toBe(DEFAULT_HISTORY_LIMIT);
+    expect(validateHistoryLimit("1")).toBe(1);
+    expect(validateHistoryLimit(String(MAX_HISTORY_LIMIT))).toBe(MAX_HISTORY_LIMIT);
+  });
+
+  it("rejects non-integers, out-of-range values, and blank strings with 400", () => {
+    for (const bad of ["", "0", "-1", "1.5", "abc", String(MAX_HISTORY_LIMIT + 1), ["10", "20"]]) {
+      expect(statusOf(() => validateHistoryLimit(bad))).toBe(400);
+    }
+  });
+});
+
+describe("validateHistoryBefore", () => {
+  it("allows undefined and trims non-empty strings", () => {
+    expect(validateHistoryBefore(undefined)).toBeUndefined();
+    expect(validateHistoryBefore("  ckpt-1  ")).toBe("ckpt-1");
+  });
+
+  it("rejects empty strings and non-strings with 400", () => {
+    for (const bad of ["", "   ", ["a", "b"], 42]) {
+      expect(statusOf(() => validateHistoryBefore(bad))).toBe(400);
+    }
   });
 });
