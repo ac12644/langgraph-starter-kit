@@ -1,7 +1,9 @@
 import "./config/env";
 import { Command } from "@langchain/langgraph";
 import type { BaseMessage } from "@langchain/core/messages";
+import type { DynamicStructuredTool } from "@langchain/core/tools";
 import { loadMcpTools } from "./tools/mcp";
+import { closeCheckpointer } from "./config/checkpointer";
 import { createSwarmApp } from "./apps/swarm";
 import { createSupervisorApp } from "./apps/supervisor";
 import { createInterruptApp } from "./apps/interrupt";
@@ -31,9 +33,7 @@ async function runDemo(name: string, fn: () => Promise<void>): Promise<void> {
   }
 }
 
-async function run(): Promise<void> {
-  const { tools: mcpTools } = await loadMcpTools();
-
+async function runDemos(mcpTools: DynamicStructuredTool[]): Promise<void> {
   const swarmApp = await createSwarmApp(mcpTools);
   const supervisorApp = await createSupervisorApp(mcpTools);
   const interruptApp = await createInterruptApp();
@@ -152,7 +152,21 @@ async function run(): Promise<void> {
   });
 }
 
-run().catch((err: unknown) => {
+async function run(): Promise<void> {
+  const { tools: mcpTools, client: mcpClient } = await loadMcpTools();
+  try {
+    await runDemos(mcpTools);
+  } finally {
+    // Close both resources even if app creation or one of the cleanups fails.
+    try {
+      await mcpClient?.close();
+    } finally {
+      await closeCheckpointer();
+    }
+  }
+}
+
+await run().catch((err: unknown) => {
   console.error("Demo failed:", err);
   process.exit(1);
 });
