@@ -352,7 +352,10 @@ limitation, not a wiring problem.
   dies on restart.
 - **`DATABASE_URL` set** → `PostgresSaver`: tables are auto-created on first
   run; threads (including paused HITL graphs) survive restarts. Requires the
-  optional `@langchain/langgraph-checkpoint-postgres` dependency.
+  optional `@langchain/langgraph-checkpoint-postgres` and `pg` dependencies.
+  Idle pool errors are logged instead of crashing the server; a subsequent
+  request can reconnect once Postgres is available. In-flight query failures
+  still propagate normally.
 
 `GET /:app/threads/:id` and `GET /:app/threads/:id/history` expose thread
 state over HTTP.
