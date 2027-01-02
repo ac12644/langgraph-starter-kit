@@ -293,8 +293,8 @@ Each event is emitted as an unnamed SSE `data:` frame containing a JSON object (
 
 | `type` | Fields | When it is sent |
 |---|---|---|
-| `token` | `type`, `content` (`string`), `node` (`string`) | For each non-empty text chunk from an `AIMessageChunk` (empty/reasoning-only chunks are omitted) |
-| `message` | `type`, `content` (`unknown`), `node` (`string`) | For non-`AIMessageChunk` messages with a `content` field (such as tool outputs) |
+| `token` | `type`, `content` (`string`), `node` (`string`), `agent` (optional `string`) | For each non-empty text chunk from an `AIMessageChunk` (empty/reasoning-only chunks are omitted) |
+| `message` | `type`, `content` (`unknown`), `node` (`string`), `agent` (optional `string`) | For non-`AIMessageChunk` messages with a `content` field (such as tool outputs) |
 | `interrupt` | `type`, `content` (`{ id, value }[]`), `thread_id` (`string`) | Before `done` when the run pauses for human-in-the-loop approval |
 | `done` | `type`, `thread_id` (`string`) | Once the run finishes cleanly (including after an `interrupt`) |
 | `error` | `type`, `content` (`string`) | When a runtime error or `RUN_TIMEOUT_MS` timeout occurs after streaming has started |
@@ -304,22 +304,22 @@ Each event is emitted as an unnamed SSE `data:` frame containing a JSON object (
 **Sample output:**
 
 ```text
-data: {"type":"message","content":"4","node":"tools"}
+data: {"type":"message","content":"4","node":"tools","agent":"math_expert"}
 
-data: {"type":"token","content":"2 + 2","node":"model_request"}
+data: {"type":"token","content":"2 + 2","node":"model_request","agent":"math_expert"}
 
-data: {"type":"token","content":" = 4.","node":"model_request"}
+data: {"type":"token","content":" = 4.","node":"model_request","agent":"math_expert"}
 
-data: {"type":"message","content":"2 + 2 = 4.","node":"tools"}
+data: {"type":"message","content":"2 + 2 = 4.","node":"tools","agent":"supervisor"}
 
-data: {"type":"token","content":"2 + 2","node":"model_request"}
+data: {"type":"token","content":"2 + 2","node":"model_request","agent":"supervisor"}
 
-data: {"type":"token","content":" = 4.","node":"model_request"}
+data: {"type":"token","content":" = 4.","node":"model_request","agent":"supervisor"}
 
 data: {"type":"done","thread_id":"d74ef90b-3254-40ff-91aa-7b636c1aea01"}
 ```
 
-The exact text and token splits depend on your model. `supervisor` streams its worker's answer as well as its own, both with `node` set to `model_request`, so the same text can appear twice. If you only need the final answer, use `lastMessage` from `/:app/invoke`.
+The exact text and token splits depend on your model. `supervisor` streams its worker's answer as well as its own, both with `node` set to `model_request`. Use `agent` (the originating agent name from LangChain metadata) to distinguish the streams. For custom graphs without that metadata the field is omitted. If you only need the supervisor's text, filter the tokens by `agent === "supervisor"`, or use `lastMessage` from `/:app/invoke` for the final answer.
 
 **Reading the stream in JavaScript/TypeScript:**
 
@@ -352,7 +352,7 @@ while (true) {
   for (const frame of frames) {
     if (!frame.startsWith("data: ")) continue;
     const event = JSON.parse(frame.slice(6));
-    if (event.type === "token") process.stdout.write(event.content);
+    if (event.type === "token" && event.agent === "supervisor") process.stdout.write(event.content);
     if (event.type === "error") throw new Error(event.content);
   }
 }
