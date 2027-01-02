@@ -10,19 +10,26 @@ import "../../src/config/env";
 import { initRagStore, createRagApp } from "../../src/apps/rag";
 
 // Replace with your own content — loaded from files, a CMS, a database, wherever.
-// Anything that ends up as strings works; chunking and embedding are handled for you.
+// Plain strings still work; provide metadata.source to label retrieved passages.
 const MY_DOCS = [
-  `Acme Corp refund policy: customers may request a full refund within 30 days of
+  {
+    pageContent: `Acme Corp refund policy: customers may request a full refund within 30 days of
    purchase. Refunds are issued to the original payment method and take 5-10
    business days to appear. Digital goods are non-refundable once downloaded.`,
-
-  `Acme Corp shipping: standard delivery is 3-5 business days within the continental
+    metadata: { source: "refund-policy.md" },
+  },
+  {
+    pageContent: `Acme Corp shipping: standard delivery is 3-5 business days within the continental
    US. Express delivery is next business day if ordered before 2pm ET. We do not
    currently ship to PO boxes or internationally.`,
-
-  `Acme Corp warranty: hardware carries a 2-year limited warranty covering
+    metadata: { source: "shipping-policy.md" },
+  },
+  {
+    pageContent: `Acme Corp warranty: hardware carries a 2-year limited warranty covering
    manufacturing defects. Accidental damage is not covered. Warranty claims require
    the original order number and proof of purchase.`,
+    metadata: { source: "warranty-policy.md" },
+  },
 ];
 
 const QUESTIONS = [

@@ -65,6 +65,28 @@ describe("langgraph.json graph entries", () => {
     );
 
     const toolMessage = result.messages.find((m) => m.getType() === "tool");
-    expect(String(toolMessage?.content)).toContain("[1]");
+    expect(String(toolMessage?.content)).toContain("[1] (source: langgraph-overview)");
+  });
+
+  it("returns source-labeled retrieval evidence through the RAG HTTP route", async () => {
+    const { asApp, buildServer } = await import("../../src/server/app");
+    const factory = await loadFactory(graphs.rag);
+    const graph = await factory({ configurable: {} }, {});
+    const server = buildServer({ rag: asApp(graph) });
+
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/rag/invoke",
+        payload: {
+          thread_id: "rag-http-citation-test",
+          messages: [{ role: "user", content: "what is langgraph?" }],
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(JSON.stringify(response.json().messages)).toContain("[1] (source: langgraph-overview)");
+    } finally {
+      await server.close();
+    }
   });
 });

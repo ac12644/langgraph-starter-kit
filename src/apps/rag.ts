@@ -7,6 +7,7 @@ import {
   createRetrievalTool,
   SAMPLE_DOCS,
   type InMemoryVectorStore,
+  type RagDocument,
 } from "../tools/rag";
 
 let _vectorStore: InMemoryVectorStore | null = null;
@@ -16,7 +17,7 @@ let _vectorStore: InMemoryVectorStore | null = null;
  * Call this before creating the RAG app. Safe to call multiple times.
  */
 export async function initRagStore(
-  customDocs?: string[],
+  customDocs?: RagDocument[],
 ): Promise<InMemoryVectorStore> {
   if (_vectorStore) return _vectorStore;
 

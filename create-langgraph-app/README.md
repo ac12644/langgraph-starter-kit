@@ -39,7 +39,7 @@ supervisors, **handoffs** for swarms. No deprecated packages.
 
 Selecting RAG generates a working implementation: chunking, embedding,
 cosine-similarity search, and a retrieval tool the agent calls before answering.
-Swap `SAMPLE_DOCS` in `src/tools/rag.ts` for your own documents.
+Swap `SAMPLE_DOCS` in `src/tools/rag.ts` for your own documents. Plain strings are supported; use `{ pageContent: "Your text", metadata: { source: "policy.md" } }` to display a source beside retrieved passages. Existing text-only vector store adapters still work.
 
 Embeddings are a separate capability from chat. OpenAI, Google and Ollama have
 their own; **Anthropic, Groq and DeepSeek do not**, so those projects use OpenAI

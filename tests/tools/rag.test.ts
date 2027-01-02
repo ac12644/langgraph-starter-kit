@@ -58,6 +58,19 @@ describe("InMemoryVectorStore", () => {
     expect(results).toHaveLength(2);
   });
 
+  it("returns chunk metadata without changing the existing text-only search", async () => {
+    const store = new InMemoryVectorStore(embeddings);
+    const { Document } = await import("@langchain/core/documents");
+    await store.addDocuments([
+      new Document({ pageContent: "Refunds are available within 30 days.", metadata: { source: "refund-policy.md", section: 1 } }),
+    ]);
+
+    await expect(store.search("refunds")).resolves.toEqual(["Refunds are available within 30 days."]);
+    await expect(store.searchWithMetadata("refunds")).resolves.toEqual([
+      { content: "Refunds are available within 30 days.", metadata: { source: "refund-policy.md", section: 1 } },
+    ]);
+  });
+
   it("ranks zero-vector documents at a stable zero score", async () => {
     const zeroVectorEmbeddings = {
       embedDocuments: vi.fn(async () => [[0, 0], [1, 0]]),
@@ -89,6 +102,23 @@ describe("buildVectorStore", () => {
     );
     expect(store.size).toBeGreaterThanOrEqual(1);
   });
+
+  it("preserves sources on every chunk and accepts plain strings alongside labeled documents", async () => {
+    const embeddings = {
+      embedDocuments: async (texts: string[]) => texts.map(() => [1]),
+      embedQuery: async () => [1],
+    } as unknown as Embeddings;
+
+    const store = await buildVectorStore(embeddings, [
+      { pageContent: "alpha bravo charlie delta echo foxtrot golf hotel", metadata: { source: "policy.md" } },
+      "legacy document",
+    ], 20, 0);
+    const results = await store.searchWithMetadata("policy", store.size);
+    expect(results.length).toBeGreaterThan(2);
+    expect(results.at(-1)?.content).toBe("legacy document");
+    expect(results.at(-1)?.metadata.source).toBeUndefined();
+    expect(results.slice(0, -1).every((r) => r.metadata.source === "policy.md")).toBe(true);
+  });
 });
 
 describe("createRetrievalTool", () => {
@@ -97,6 +127,28 @@ describe("createRetrievalTool", () => {
     const store = new InMemoryVectorStore(embeddings);
     const tool = createRetrievalTool(store);
     expect(tool.name).toBe("search_knowledge_base");
+  });
+
+  it("shows named sources beside passages and keeps unlabeled text readable", async () => {
+    const embeddings = {
+      embedDocuments: async (texts: string[]) => texts.map(() => [1]),
+      embedQuery: async () => [1],
+    } as unknown as Embeddings;
+    const store = await buildVectorStore(embeddings, [
+      { pageContent: "30-day refund window", metadata: { source: "refund-policy.md", internal: "not a citation" } },
+      "unlabeled note",
+      { pageContent: "blank label", metadata: { source: " " } },
+      { pageContent: "non-text label", metadata: { source: 42 } },
+      { pageContent: "no metadata" },
+    ]);
+    const result = await createRetrievalTool(store).invoke({ query: "refund", k: 5 });
+    expect(result).toBe([
+      "[1] (source: refund-policy.md) 30-day refund window",
+      "[2] unlabeled note",
+      "[3] blank label",
+      "[4] non-text label",
+      "[5] no metadata",
+    ].join("\n\n"));
   });
 
   it("returns no-results message for empty store", async () => {
