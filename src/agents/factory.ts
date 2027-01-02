@@ -1,4 +1,11 @@
-import { createAgent, type ResponseFormat, type TypedToolStrategy } from "langchain";
+import {
+  AIMessage,
+  createAgent,
+  createMiddleware,
+  ToolMessage,
+  type ResponseFormat,
+  type TypedToolStrategy,
+} from "langchain";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseCheckpointSaver, BaseStore } from "@langchain/langgraph-checkpoint";
 
@@ -26,6 +33,33 @@ export interface MakeAgentParams {
 }
 
 /**
+ * A run that stops mid-tool (a timeout, a crash, a closed tab) leaves a tool
+ * call without a result. Providers reject that history, or the model assumes
+ * the action worked, so tell it the outcome is unknown.
+ */
+const answerLostToolCalls = createMiddleware({
+  name: "AnswerLostToolCalls",
+  wrapModelCall: (request, handler) => {
+    const answered = new Set(request.messages.filter(ToolMessage.isInstance).map((m) => m.tool_call_id));
+    const messages = request.messages.flatMap((m) => [
+      m,
+      ...((AIMessage.isInstance(m) && m.tool_calls) || [])
+        .filter(({ id = "" }) => !answered.has(id))
+        .map(
+          ({ id = "", name }) =>
+            new ToolMessage({
+              tool_call_id: id,
+              name,
+              status: "error",
+              content: "No result: the run stopped before this call finished. It may or may not have taken effect.",
+            })
+        ),
+    ]);
+    return handler({ ...request, messages });
+  },
+});
+
+/**
  * Wraps LangChain's `createAgent` with a simpler interface.
  *
  * This used to wrap LangGraph's `createReactAgent`, which is deprecated in
@@ -51,7 +85,8 @@ export function makeAgent({
     ...(responseFormat ? { responseFormat } : {}),
     ...(checkpointer ? { checkpointer } : {}),
     ...(store ? { store } : {}),
-    ...(middleware ? { middleware } : {}),
+    // Last, so it sees the messages as the other middleware leave them.
+    middleware: [...(middleware ?? []), answerLostToolCalls] as CreateAgentParams["middleware"],
   });
 }
 

@@ -9,7 +9,7 @@ import {
   validateMessages,
   validateThreadId,
 } from "./validation";
-import { getThread, pendingInterrupts, resumeValue, type ThreadState } from "./threads";
+import { assertNotWaiting, getThread, pendingInterrupts, resumeValue, type ThreadState } from "./threads";
 
 // This module deliberately imports nothing from config/env, so tests can build
 // the server without API keys. index.ts owns startup (MCP, listen, shutdown).
@@ -228,6 +228,7 @@ export function buildServer(
     const config = { configurable: { thread_id } };
     const release = claimThread(app, thread_id);
     try {
+      await assertNotWaiting(app, thread_id);
       const result = await invokeWithTimeout(app, { messages }, config);
 
       return reply.send({
@@ -249,8 +250,18 @@ export function buildServer(
     const messages = validateMessages(body.messages);
     const thread_id = validateThreadId(body.thread_id);
 
-    // Before the headers go out, so a busy thread is still a plain 409.
+    const controller = new AbortController();
+    // Client went away (closed tab, refresh, dropped connection): stop the run.
+    reply.raw.on("close", () => {
+      if (!reply.raw.writableFinished) controller.abort();
+    });
+
+    // Before the headers go out, so a busy or paused thread is still a plain 409.
     const release = claimThread(app, thread_id);
+    await assertNotWaiting(app, thread_id).catch((err) => {
+      release();
+      throw err;
+    });
 
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -258,11 +269,6 @@ export function buildServer(
       Connection: "keep-alive",
     });
 
-    const controller = new AbortController();
-    // Client went away (closed tab, refresh, dropped connection): stop the run.
-    reply.raw.on("close", () => {
-      if (!reply.raw.writableFinished) controller.abort();
-    });
     const timeout = timeoutSignal();
     const signal = timeout ? AbortSignal.any([controller.signal, timeout]) : controller.signal;
 

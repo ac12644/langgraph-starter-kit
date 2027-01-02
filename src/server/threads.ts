@@ -165,3 +165,14 @@ export async function getThread(app: HasState, threadId: string): Promise<Thread
   }
   return state;
 }
+
+/**
+ * Refuses a new message while an approval is pending: it would cancel the
+ * approval, and the model may then say the action was done (#88).
+ */
+export async function assertNotWaiting(app: HasState, threadId: string): Promise<void> {
+  const state = await app.getState({ configurable: { thread_id: threadId } });
+  if (pendingInterrupts(state).length > 0) {
+    throw httpError(409, `Thread "${threadId}" is waiting for a decision; answer it with /resume first`);
+  }
+}
