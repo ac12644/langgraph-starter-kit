@@ -6,31 +6,109 @@ import { BlockList, isIP } from "node:net";
 const TIMEOUT_MS = 10_000;
 const MAX_BYTES = 1_000_000;
 const MAX_REDIRECTS = 5;
+const TAVILY_SEARCH_URL = "https://api.tavily.com/search";
+const MAX_SEARCH_RESULTS = 5;
+const MAX_ERROR_DETAIL_CHARS = 200;
+
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  if (!text.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function errorExcerpt(data: Record<string, unknown> | null, raw: string): string {
+  const detail = data?.detail;
+  const candidates = [
+    detail !== null && typeof detail === "object"
+      ? (detail as Record<string, unknown>).error
+      : undefined,
+    detail,
+    data?.error,
+    data?.message,
+  ];
+  const found = candidates.find(
+    (value): value is string => typeof value === "string" && value.trim().length > 0
+  );
+  const compact = (found ?? raw).replace(/\s+/g, " ").trim();
+  const chars = Array.from(compact);
+  return chars.length > MAX_ERROR_DETAIL_CHARS
+    ? `${chars.slice(0, MAX_ERROR_DETAIL_CHARS).join("")}...`
+    : compact;
+}
 
 export const webSearch = tool(
   async ({ query }) => {
-    // Uses the free DuckDuckGo instant answer API — no key required
-    const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-    const data = (await res.json()) as Record<string, unknown>;
-
-    const results: string[] = [];
-    if (data.AbstractText) results.push(String(data.AbstractText));
-    if (Array.isArray(data.RelatedTopics)) {
-      for (const topic of data.RelatedTopics.slice(0, 5)) {
-        if (topic && typeof topic === "object" && "Text" in topic) {
-          results.push(String((topic as { Text: string }).Text));
-        }
-      }
+    const apiKey = process.env.TAVILY_API_KEY?.trim();
+    if (!apiKey) {
+      return (
+        "Web search is not configured: TAVILY_API_KEY is not set. " +
+        "Add TAVILY_API_KEY to your .env file (free tier at https://tavily.com) to enable web_search."
+      );
     }
 
-    return results.length > 0
-      ? results.join("\n\n")
-      : `No results found for "${query}". Try rephrasing.`;
+    try {
+      const res = await fetch(TAVILY_SEARCH_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({ query, max_results: MAX_SEARCH_RESULTS }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+
+      // Proxies and error pages can return empty or non-JSON bodies, so avoid res.json() throwing.
+      const raw = await readCapped(res, MAX_BYTES);
+      const data = parseJsonObject(raw);
+
+      if (!res.ok) {
+        const status = res.statusText ? `${res.status} ${res.statusText}` : String(res.status);
+        const detail = errorExcerpt(data, raw);
+        let hint = "";
+        if (res.status === 401 || res.status === 403) {
+          hint = " Check TAVILY_API_KEY in .env.";
+        } else if (res.status === 429 && res.headers.get("retry-after")) {
+          hint = ` Retry after ${res.headers.get("retry-after")}s.`;
+        }
+        return `Web search failed (HTTP ${status})${detail ? `: ${detail}` : ""}${hint}`;
+      }
+
+      if (!data) {
+        return `Web search failed: Tavily returned a non-JSON or empty response (HTTP ${res.status}).`;
+      }
+
+      const items = Array.isArray(data.results) ? data.results : [];
+      const results: string[] = [];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const { title, url, content } = item as Record<string, unknown>;
+        if (typeof title !== "string" || !title.trim()) continue;
+        if (typeof url !== "string" || !url.trim()) continue;
+        const snippet = typeof content === "string" ? content.trim() : "";
+        results.push(
+          snippet
+            ? `${results.length + 1}. ${title.trim()}\nURL: ${url.trim()}\n${snippet}`
+            : `${results.length + 1}. ${title.trim()}\nURL: ${url.trim()}`
+        );
+      }
+
+      return results.length > 0
+        ? results.join("\n\n")
+        : `No results found for "${query}". Try rephrasing.`;
+    } catch (err) {
+      return `Web search failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
   },
   {
     name: "web_search",
-    description: "Search the web for current information using DuckDuckGo",
+    description:
+      "Search the web for current information and return titles, URLs, and snippets (via Tavily; requires TAVILY_API_KEY)",
     schema: z.object({
       query: z.string().describe("The search query"),
     }),

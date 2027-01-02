@@ -23,9 +23,13 @@ vi.mock("../../src/config/llm", () => ({ getLlm: async () => new RoleModel([]) }
 
 const { createResearcherApp } = await import("../../src/apps/researcher");
 
+const savedTavilyKey = process.env.TAVILY_API_KEY;
+
 afterEach(() => {
   calls = { supervisor: 0, researcher: 0 };
   vi.unstubAllGlobals();
+  if (savedTavilyKey === undefined) delete process.env.TAVILY_API_KEY;
+  else process.env.TAVILY_API_KEY = savedTavilyKey;
 });
 
 const callTool = (id: string, name: string, args: Record<string, unknown>) =>
@@ -46,7 +50,15 @@ it("ends cleanly at 20 calls when the supervisor keeps delegating", async () => 
 });
 
 it("returns the researcher's findings when it keeps searching", async () => {
-  const fetchMock = vi.fn(async () => new Response(JSON.stringify({ AbstractText: "a fact" })));
+  process.env.TAVILY_API_KEY = "tvly-test";
+  const fetchMock = vi.fn(
+    async () =>
+      new Response(
+        JSON.stringify({
+          results: [{ title: "Fact", url: "https://example.com/fact", content: "a fact" }],
+        })
+      )
+  );
   vi.stubGlobal("fetch", fetchMock);
   supervisor = (_, n) => (n === 1 ? callTool("s1", "researcher", { task: "x" }) : new AIMessage("report"));
   // Searches until a call is refused, then writes up what it found.
