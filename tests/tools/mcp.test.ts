@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { MCPAdapter } from "@langchain/mcp-adapters";
 
-function writeMockMcpServer(dir: string, toolName = "ping"): string {
+function writeMockMcpServer(dir: string, toolName = "ping", inputSchema: object = { type: "object", properties: {} }): string {
   const scriptPath = join(dir, `server-${toolName}.mjs`);
   const script = `
 import { createInterface } from "node:readline";
@@ -32,7 +32,7 @@ rl.on("line", (line) => {
         tools: [{
           name: ${JSON.stringify(toolName)},
           description: "Mock tool ${toolName}",
-          inputSchema: { type: "object", properties: {} },
+          inputSchema: ${JSON.stringify(inputSchema)},
         }],
       },
     }) + "\\n");
@@ -213,6 +213,54 @@ setInterval(() => {}, 1000);`,
       await result.client?.close();
     }
   }, 20_000);
+
+  it("removes MCP schema extensions before Gemini sees a tool, preserving argument names", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-"));
+    tempDirs.push(dir);
+    const script = writeMockMcpServer(dir, "custom_tool", {
+      type: "object",
+      "x-root-extension": true,
+      properties: {
+        "x-argument": { type: "string", "x-mcp-header": "X-Example" },
+        nested: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { field: { type: "string", "x-extra": "ignored" } },
+          },
+        },
+      },
+      required: ["x-argument"],
+    });
+    const configPath = join(dir, "mcp-extensions.json");
+    writeFileSync(configPath, JSON.stringify({
+      mock: { transport: "stdio", command: process.execPath, args: [script] },
+    }));
+    const { loadMcpTools } = await import("../../src/tools/mcp");
+    const { ChatGoogleGenerativeAI } = await import("@langchain/google-genai");
+    const result = await loadMcpTools(configPath);
+    try {
+      expect(result.tools).toHaveLength(1);
+      const model = new ChatGoogleGenerativeAI({ model: "gemini-3.6-flash", apiKey: "fake-key" });
+      const params = model.invocationParams({ tools: result.tools });
+      expect(params.tools).toEqual([{
+        functionDeclarations: [{
+          name: "custom_tool",
+          description: "Mock tool custom_tool",
+          parameters: {
+            type: "object",
+            properties: {
+              "x-argument": { type: "string" },
+              nested: { type: "array", items: { type: "object", properties: { field: { type: "string" } } } },
+            },
+            required: ["x-argument"],
+          },
+        }],
+      }]);
+    } finally {
+      await result.client?.close();
+    }
+  });
 
   it.each(["add", "multiply", "transfer_to_bob"])(
     "throws when a server exposes the built-in tool name %s",

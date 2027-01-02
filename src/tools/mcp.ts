@@ -82,6 +82,30 @@ async function listToolsInTime(
   }
 }
 
+// Extension annotations are understood by MCP but not by all model providers
+// (Gemini rejects unknown schema fields). Walk schema positions only: an
+// argument named "x-foo", an enum value or a default value is not an extension.
+function stripSchemaExtensions(schema: unknown): void {
+  if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return;
+  const node = schema as Record<string, unknown>;
+  for (const field of Object.keys(node)) {
+    if (field.startsWith("x-")) {
+      delete node[field];
+    } else if (["properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"].includes(field)) {
+      const map = node[field];
+      if (typeof map === "object" && map !== null && !Array.isArray(map)) {
+        for (const child of Object.values(map)) stripSchemaExtensions(child);
+      }
+    } else if (["items", "prefixItems", "allOf", "anyOf", "oneOf"].includes(field)) {
+      const children = node[field];
+      if (Array.isArray(children)) children.forEach(stripSchemaExtensions);
+      else stripSchemaExtensions(children);
+    } else if (["additionalProperties", "additionalItems", "contains", "propertyNames", "not", "if", "then", "else", "unevaluatedProperties", "unevaluatedItems"].includes(field)) {
+      stripSchemaExtensions(node[field]);
+    }
+  }
+}
+
 export async function loadMcpTools(
   configPath?: string,
   timeoutMs = CONNECT_TIMEOUT_MS,
@@ -156,6 +180,11 @@ export async function loadMcpTools(
       }
       if (seen.has(name)) throw new Error(`MCP tool name collision: more than one server exposes "${name}"`);
       seen.add(name);
+    }
+    for (const tool of tools) {
+      // The adapter keeps the original schema for call validation; only the
+      // model-facing schema is sanitized.
+      stripSchemaExtensions(tool.schema);
     }
   } catch (err) {
     // Close any stdio servers that did start, or they keep the process alive.
