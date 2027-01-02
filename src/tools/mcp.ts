@@ -16,7 +16,11 @@ export async function loadMcpTools(configPath?: string): Promise<McpLoadResult> 
   if (_cached) return _cached;
 
   const filePath = configPath ?? MCP_SERVERS_PATH;
-  if (!filePath || !existsSync(filePath)) return EMPTY;
+  if (!filePath) return EMPTY;
+  if (!existsSync(filePath)) {
+    console.warn(`MCP: config file not found at "${filePath}" — no MCP tools loaded`);
+    return EMPTY;
+  }
 
   let raw: unknown;
   try {
