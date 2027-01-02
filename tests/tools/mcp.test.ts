@@ -83,10 +83,21 @@ describe("MCP config", () => {
     await expect(loadMcpTools(path)).rejects.toThrow(`Invalid MCP config at ${path}`);
   });
 
-  it("returns no tools when the config file is missing", async () => {
+  it("warns with the path and returns no tools when the config file is missing", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { loadMcpTools } = await import("../../src/tools/mcp");
 
     expect((await loadMcpTools("does-not-exist.json")).tools).toEqual([]);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("does-not-exist.json"));
+  });
+
+  it("stays silent and returns no tools when MCP_SERVERS_PATH is unset", async () => {
+    vi.stubEnv("MCP_SERVERS_PATH", "");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { loadMcpTools } = await import("../../src/tools/mcp");
+
+    expect((await loadMcpTools()).tools).toEqual([]);
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it("skips an unreachable server with a warning and loads tools from working servers", async () => {

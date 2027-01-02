@@ -303,6 +303,25 @@ Supports both `stdio` (local) and `http` (remote) transports. Tools are auto-inj
 
 Tool names are used as-is (`echo`, not `everything_echo`), so two servers can't expose the same tool name; loading fails with an error naming the duplicate. Unknown options in the config are rejected at startup.
 
+When running in Docker, `mcp-servers.json` is intentionally kept out of the image (via `.dockerignore`) because it can contain secrets. Mount it at runtime instead:
+
+```bash
+# Standalone Docker
+docker run -p 3000:3000 --env-file .env \
+  -e MCP_SERVERS_PATH=/app/mcp-servers.json \
+  -v "$(pwd)/mcp-servers.json:/app/mcp-servers.json:ro" \
+  langgraph-starter
+```
+
+Or in `docker-compose.yml` under `services.app`:
+
+```yaml
+environment:
+  - MCP_SERVERS_PATH=/app/mcp-servers.json
+volumes:
+  - ./mcp-servers.json:/app/mcp-servers.json:ro
+```
+
 ## Observability
 
 ### LangGraph Studio
