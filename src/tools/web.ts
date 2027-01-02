@@ -183,7 +183,7 @@ async function readCapped(res: Response, max: number): Promise<string> {
 }
 
 /** fetch with the address check applied to the URL and to every redirect. */
-async function fetchPublic(raw: string): Promise<string> {
+async function fetchPublic(raw: string): Promise<Response> {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   let url = new URL(raw);
   for (let redirects = 0; ; redirects++) {
@@ -199,22 +199,46 @@ async function fetchPublic(raw: string): Promise<string> {
       url = new URL(location, url);
       continue;
     }
-    return readCapped(res, MAX_BYTES);
+    return res;
   }
+}
+
+const ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+};
+
+function decodeEntities(text: string): string {
+  return text.replace(/&([a-z]+|#\d+|#[xX][\da-fA-F]+);/g, (match, name: string) => {
+    if (!name.startsWith("#")) return Object.hasOwn(ENTITIES, name) ? ENTITIES[name] : match;
+    const code = Number(name.slice(1).replace(/^[xX]/, "0x"));
+    if (!code || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return match;
+    return String.fromCodePoint(code);
+  });
 }
 
 export const scrapeUrl = tool(
   async ({ url }) => {
     try {
-      const html = await fetchPublic(url);
-      // Strip HTML tags for a rough text extraction
-      const text = html
+      const res = await fetchPublic(url);
+      const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+      const format = /^application\/(?:[^/\s]+\+)?(json|xml)$/.exec(type)?.[1];
+      if (!res.ok || (type && !type.startsWith("text/") && !format)) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(res.ok ? `unsupported content type: ${type.slice(0, 80)}` : `HTTP ${res.status}`);
+      }
+
+      const body = await readCapped(res, MAX_BYTES);
+      // Some servers omit Content-Type even for ordinary text pages.
+      if (!type && (body.startsWith("%PDF-") || body.includes("\0"))) {
+        throw new Error("unsupported content type");
+      }
+      if (format === "json") return body.slice(0, 4000);
+      // Decode after stripping tags so escaped markup stays visible.
+      const text = body
         .replace(/<script[\s\S]*?<\/script>/gi, "")
         .replace(/<style[\s\S]*?<\/style>/gi, "")
-        .replace(/<[^>]+>/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-      return text.slice(0, 4000);
+        .replace(/<[^>]+>/g, " ");
+      return decodeEntities(text).replace(/\s+/g, " ").trim().slice(0, 4000);
     } catch (err) {
       return `Failed to fetch ${url}: ${err instanceof Error ? err.message : String(err)}`;
     }

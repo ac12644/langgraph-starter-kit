@@ -217,6 +217,49 @@ describe("web tools", () => {
       expect(result).not.toContain("<h1>");
     });
 
+    it.each([
+      [404, "text/html", "HTTP 404"],
+      [503, "application/pdf", "HTTP 503"],
+      [200, "application/pdf", "unsupported content type: application/pdf"],
+      [200, "image/png", "unsupported content type: image/png"],
+    ] as const)("rejects HTTP %i with %s without reading the body", async (status, type, message) => {
+      const response = new Response("not page text", { status, headers: { "Content-Type": type } });
+      const cancel = vi.spyOn(response.body!, "cancel");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+
+      expect(await scrapeUrl.invoke({ url: PUBLIC_URL })).toBe(`Failed to fetch ${PUBLIC_URL}: ${message}`);
+      expect(cancel).toHaveBeenCalledOnce();
+    });
+
+    it.each(["%PDF-1.4", "abc\0def"])("rejects binary data without a content type: %s", async (body) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new TextEncoder().encode(body))));
+      expect(await scrapeUrl.invoke({ url: PUBLIC_URL })).toBe(`Failed to fetch ${PUBLIC_URL}: unsupported content type`);
+    });
+
+    it("decodes common entities once after stripping tags", async () => {
+      const html = "<p>Tom &amp; Jerry&#39;s&nbsp;&lt;show&gt; &quot;A&quot; &amp;lt;</p>";
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(html, { headers: { "Content-Type": "text/html" } })));
+
+      expect(await scrapeUrl.invoke({ url: PUBLIC_URL })).toBe(`Tom & Jerry's <show> "A" &lt;`);
+    });
+
+    it("keeps invalid references and decodes supplementary characters", async () => {
+      const html = "<p>&#x1F642; &#xD800; &#1114112; &unknown; &constructor;</p>";
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(html)));
+      expect(await scrapeUrl.invoke({ url: PUBLIC_URL })).toBe("\u{1F642} &#xD800; &#1114112; &unknown; &constructor;");
+    });
+
+    it.each([
+      ["text/plain", "Hello", "Hello"],
+      ["Application/JSON; charset=utf-8", '{"text":"<p>&amp;</p>"}', '{"text":"<p>&amp;</p>"}'],
+      ["application/ld+json", "{}", "{}"],
+      ["application/xml", "<name>Tom</name>", "Tom"],
+      ["application/atom+xml", "<title>News</title>", "News"],
+    ])("reads %s", async (type, body, expected) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { headers: { "Content-Type": type } })));
+      expect(await scrapeUrl.invoke({ url: PUBLIC_URL })).toBe(expected);
+    });
+
     it("handles fetch errors gracefully", async () => {
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Network error")));
 
