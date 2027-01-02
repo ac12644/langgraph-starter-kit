@@ -38,6 +38,10 @@ export async function loadMcpTools(configPath?: string): Promise<McpLoadResult> 
     client = new MCPAdapter({
       servers: raw as MCPAdapterConfig["servers"],
       prefixToolNameWithServerName: false,
+      onConnectionError: ({ serverName, error }) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.warn(`MCP: skipping server "${serverName}" (connection failed): ${msg}`);
+      },
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
