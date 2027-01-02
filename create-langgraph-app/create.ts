@@ -1527,7 +1527,7 @@ export async function createRagApp(vectorStore?: InMemoryVectorStore) {
       "ALWAYS search the knowledge base before answering questions.",
       "Base your answers on the retrieved documents. If they do not contain",
       "the answer, say so clearly rather than guessing.",
-      "Cite which parts of the retrieved context support your answer.",
+      "Cite the source name shown with each passage you use, e.g. (source: refund-policy.md).",
     ].join("\\n"),
     checkpointer: new MemorySaver(),
   });
