@@ -5,6 +5,7 @@ import type { ChildProcess } from "node:child_process";
 import { subscribe } from "node:diagnostics_channel";
 import { readFileSync, existsSync } from "fs";
 import { MCP_SERVERS_PATH } from "../config/env";
+import { add, multiply } from "./local";
 
 interface McpLoadResult {
   tools: DynamicStructuredTool[];
@@ -20,6 +21,10 @@ interface ServerLoad {
 }
 
 const EMPTY: McpLoadResult = { tools: [], client: null };
+
+// The kit's own tools in the agents that also get the MCP tools (the swarm and
+// supervisor apps). A model rejects a tool list with the same name twice.
+const BUILT_IN_TOOL_NAMES = new Set([add.name, multiply.name, "transfer_to_bob"]);
 
 // The adapter does not expose the process of a server it is still connecting to,
 // so note each one as it starts, to be able to stop a silent server. This stays
@@ -146,6 +151,9 @@ export async function loadMcpTools(
     // same tool name throw instead of silently shadowing each other.
     const seen = new Set<string>();
     for (const { name } of tools) {
+      if (BUILT_IN_TOOL_NAMES.has(name)) {
+        throw new Error(`MCP tool name collision: "${name}" is already a built-in tool (server config: ${filePath})`);
+      }
       if (seen.has(name)) throw new Error(`MCP tool name collision: more than one server exposes "${name}"`);
       seen.add(name);
     }
