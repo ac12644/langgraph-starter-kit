@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_HISTORY_LIMIT,
   MAX_HISTORY_LIMIT,
+  MAX_THREAD_ID_LENGTH,
   httpError,
   validateHistoryBefore,
   validateHistoryLimit,
@@ -86,6 +87,18 @@ describe("validateMessages", () => {
       expect((err as { statusCode: number }).statusCode).toBe(400);
     }
   });
+
+  it("rejects empty or whitespace-only content with 400", () => {
+    for (const content of ["", "   ", "\n\t"]) {
+      try {
+        validateMessages([{ role: "user", content }]);
+        throw new Error("should have thrown");
+      } catch (err) {
+        expect((err as { statusCode: number }).statusCode).toBe(400);
+        expect((err as Error).message).toContain("content must not be empty");
+      }
+    }
+  });
 });
 
 describe("validateThreadId", () => {
@@ -102,6 +115,19 @@ describe("validateThreadId", () => {
   it("rejects non-string and blank ids with 400", () => {
     for (const bad of [123, null, {}, [], "", "   "]) {
       expect(statusOf(() => validateThreadId(bad))).toBe(400);
+    }
+  });
+
+  it("accepts ids up to 100 characters and rejects longer ones with 400", () => {
+    const atLimit = "a".repeat(MAX_THREAD_ID_LENGTH);
+    expect(validateThreadId(atLimit)).toBe(atLimit);
+    const tooLong = "a".repeat(MAX_THREAD_ID_LENGTH + 1);
+    try {
+      validateThreadId(tooLong);
+      throw new Error("should have thrown");
+    } catch (err) {
+      expect((err as { statusCode: number }).statusCode).toBe(400);
+      expect((err as Error).message).toBe('"thread_id" must be at most 100 characters');
     }
   });
 });

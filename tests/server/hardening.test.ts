@@ -105,3 +105,51 @@ describe("run timeout", () => {
     expect(res.json().lastMessage).toBe("slow answer");
   });
 });
+
+describe("request error statuses", () => {
+  it("returns 400 for empty message content without calling the model", async () => {
+    const server = serve({ chat: chatApp() });
+    for (const content of ["", "   "]) {
+      const res = await server.inject({
+        method: "POST",
+        url: "/chat/invoke",
+        payload: { messages: [{ role: "user", content }], thread_id: "t1" },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toContain("content must not be empty");
+    }
+  });
+
+  it("returns 400 for a thread_id over 100 characters on every route", async () => {
+    const longId = "x".repeat(101);
+    const server = serve({ chat: chatApp() });
+    const post = (url: string, payload: Record<string, unknown>) =>
+      server.inject({ method: "POST", url, payload });
+
+    for (const res of [
+      await post("/chat/invoke", {
+        messages: [{ role: "user", content: "hi" }],
+        thread_id: longId,
+      }),
+      await post("/chat/resume", { thread_id: longId, decision: "yes" }),
+      await server.inject({ method: "GET", url: `/chat/threads/${longId}` }),
+      await server.inject({ method: "GET", url: `/chat/threads/${longId}/history` }),
+    ]) {
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBe('"thread_id" must be at most 100 characters');
+    }
+  });
+
+  it("returns 429 when the model provider rate limits an invoke", async () => {
+    const limited = {
+      ...chatApp(),
+      invoke: async () =>
+        Promise.reject(Object.assign(new Error("429 Too Many Requests"), { status: 429 })),
+    };
+    const server = serve({ chat: limited as AppGraph });
+
+    const res = await invoke(server);
+    expect(res.statusCode).toBe(429);
+    expect(res.json().error).toMatch(/rate limit.*retry/i);
+  });
+});

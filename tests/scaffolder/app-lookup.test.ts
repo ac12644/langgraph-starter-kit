@@ -28,7 +28,12 @@ beforeAll(async () => {
   fs.writeFileSync(path.join(dir, "src", "apps", "supervisor.ts"), `
     export async function createSupervisorApp() {
       return {
-        invoke: async () => ({ messages: [{ text: "offline answer" }] }),
+        invoke: async (input: { messages?: { content?: string }[] }) => {
+          if (input.messages?.some((m) => m.content === "rate-limit")) {
+            throw Object.assign(new Error("429 Too Many Requests"), { status: 429 });
+          }
+          return { messages: [{ text: "offline answer" }] };
+        },
         getState: async () => ({ createdAt: "2026-01-01", values: {} }),
       };
     }
@@ -66,11 +71,14 @@ afterAll(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function invoke(app: string) {
+async function invoke(app: string, body: Record<string, unknown> = {}) {
   return fetch(`${baseUrl}/${app}/invoke`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages: [{ role: "user", content: "hello" }] }),
+    body: JSON.stringify({
+      messages: [{ role: "user", content: "hello" }],
+      ...body,
+    }),
   });
 }
 
@@ -85,5 +93,38 @@ describe("generated server app lookup", () => {
     const response = await invoke("supervisor");
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ lastMessage: "offline answer" });
+  });
+
+  it("rejects empty message content and over-long thread ids with 400", async () => {
+    const empty = await invoke("supervisor", {
+      messages: [{ role: "user", content: "" }],
+    });
+    expect(empty.status).toBe(400);
+    expect((await empty.json()).error).toContain("content must not be empty");
+
+    const longId = "x".repeat(101);
+    for (const response of [
+      await invoke("supervisor", {
+        messages: [{ role: "user", content: "hello" }],
+        thread_id: longId,
+      }),
+      await fetch(`${baseUrl}/supervisor/threads/${longId}`),
+      await fetch(`${baseUrl}/supervisor/resume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread_id: longId, decision: "yes" }),
+      }),
+    ]) {
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toBe('"thread_id" must be at most 100 characters');
+    }
+  });
+
+  it("returns 429 when the provider rate limits an invoke", async () => {
+    const response = await invoke("supervisor", {
+      messages: [{ role: "user", content: "rate-limit" }],
+    });
+    expect(response.status).toBe(429);
+    expect((await response.json()).error).toMatch(/rate limit.*retry/i);
   });
 });

@@ -35,8 +35,29 @@ async function ask(
   return answer.trim() || defaultVal || "";
 }
 
-async function choose(
-  rl: readline.Interface,
+/**
+ * The options an answer picks, as indexes, each once and in the order typed.
+ * Null when the answer is not one: a word, a number that is not on the list,
+ * or a list with such a part in it. An empty answer is the caller's default.
+ */
+export function parseChoice(
+  answer: string,
+  count: number,
+  multi = false
+): number[] | null {
+  const picked: number[] = [];
+  for (const part of multi ? answer.split(",") : [answer]) {
+    const text = part.trim();
+    if (!/^\d+$/.test(text)) return null;
+    const index = Number(text) - 1;
+    if (index < 0 || index >= count) return null;
+    if (!picked.includes(index)) picked.push(index);
+  }
+  return picked;
+}
+
+export async function choose(
+  rl: Pick<readline.Interface, "question">,
   question: string,
   options: { value: string; label: string }[],
   multi = false
@@ -46,21 +67,23 @@ async function choose(
     console.log(`  ${DIM}${i + 1}.${RESET} ${options[i].label}`);
   }
 
-  if (multi) {
-    const answer = await rl.question(
-      `${DIM}Enter numbers separated by commas (e.g. 1,2,3): ${RESET}`
+  const prompt = multi
+    ? `${DIM}Enter numbers separated by commas (e.g. 1,2,3): ${RESET}`
+    : `${DIM}Enter number: ${RESET}`;
+  // A wrong answer is asked again: taking the default for it would build a
+  // project the user did not choose, without a word.
+  for (;;) {
+    const answer = (await rl.question(prompt)).trim();
+    if (answer === "") {
+      return multi ? options.map((o) => o.value) : [options[0].value];
+    }
+    const picked = parseChoice(answer, options.length, multi);
+    if (picked) return picked.map((i) => options[i].value);
+    console.log(
+      multi
+        ? `${YELLOW}"${answer}" is not on the list. Enter numbers from 1 to ${options.length} separated by commas, or press Enter for all of them.${RESET}`
+        : `${YELLOW}"${answer}" is not on the list. Enter a number from 1 to ${options.length}, or press Enter for ${options[0].label}.${RESET}`
     );
-    const indices = answer
-      .split(",")
-      .map((s) => parseInt(s.trim(), 10) - 1)
-      .filter((i) => i >= 0 && i < options.length);
-    return indices.length > 0
-      ? indices.map((i) => options[i].value)
-      : options.map((o) => o.value);
-  } else {
-    const answer = await rl.question(`${DIM}Enter number: ${RESET}`);
-    const idx = parseInt(answer.trim(), 10) - 1;
-    return [options[idx]?.value ?? options[0].value];
   }
 }
 
@@ -684,6 +707,9 @@ function validateMessages(raw: unknown): { role: string; content: string }[] {
     if (!CLIENT_ROLES.includes(role)) {
       throw httpError(400, \`messages[\${i}].role must be one of: \${CLIENT_ROLES.join(", ")}\`);
     }
+    if (content.trim() === "") {
+      throw httpError(400, \`messages[\${i}].content must not be empty\`);
+    }
     return { role, content };
   });
 }
@@ -698,10 +724,15 @@ function validateThreadId(raw: unknown): string {
   if (typeof raw !== "string" || raw.trim() === "") {
     throw httpError(400, '"thread_id" must be a non-empty string');
   }
+  if (raw.length > 100) {
+    throw httpError(400, '"thread_id" must be at most 100 characters');
+  }
   return raw;
 }
 
-const server = fastify({ logger: { level: LOG_LEVEL } });
+// Long route params reach validateThreadId (and get its clear 400) instead
+// of being rejected by the router's default 100-character limit with a 414.
+const server = fastify({ logger: { level: LOG_LEVEL }, routerOptions: { maxParamLength: 4096 } });
 
 server.setErrorHandler(async (error: FastifyError, req: FastifyRequest, reply: FastifyReply) => {
   const status = error.statusCode ?? 500;
@@ -727,13 +758,33 @@ if (API_KEY) {
 const timeoutSignal = () => (RUN_TIMEOUT_MS ? AbortSignal.timeout(RUN_TIMEOUT_MS) : undefined);
 const timedOut = () => httpError(504, \`Run timed out after \${RUN_TIMEOUT_MS}ms\`);
 
+/** A provider's HTTP status, when an SDK error carries one. */
+function providerStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const e = err as { status?: unknown; statusCode?: unknown; response?: { status?: unknown } };
+  for (const value of [e.status, e.statusCode, e.response?.status]) {
+    if (typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+/** Turns a provider rate limit into a 429 the client can act on. */
+function providerError(err: unknown): unknown {
+  if (providerStatus(err) === 429) {
+    return httpError(429, "Model provider rate limited the request (HTTP 429); retry later");
+  }
+  return err;
+}
+
 async function invokeWithTimeout(app: AppGraph, input: unknown, config: Record<string, unknown>) {
   const signal = timeoutSignal();
   try {
     return await app.invoke(input, { ...config, signal });
   } catch (err) {
     if (signal?.aborted) throw timedOut();
-    throw err;
+    throw providerError(err);
   }
 }
 
@@ -830,7 +881,8 @@ ${entries}${ragEntry}
       if (controller.signal.aborted) return;
       if (timeout?.aborted) return send({ type: "error", content: timedOut().message });
       req.log.error(err);
-      send({ type: "error", content: err instanceof Error ? err.message : "Stream failed" });
+      const mapped = providerError(err);
+      send({ type: "error", content: mapped instanceof Error ? mapped.message : "Stream failed" });
     } finally {
       release();
       reply.raw.end();
@@ -872,7 +924,8 @@ ${entries}${ragEntry}
   });
 
   server.get<{ Params: { app: string; threadId: string } }>("/:app/threads/:threadId", async (req, reply) => {
-    const state = await getThread(getApp(req.params.app), req.params.threadId);
+    const threadId = validateThreadId(req.params.threadId);
+    const state = await getThread(getApp(req.params.app), threadId);
     return reply.send({ values: state.values, next: state.next ?? [], tasks: state.tasks ?? [] });
   });
 

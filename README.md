@@ -281,12 +281,81 @@ curl -X POST http://localhost:3000/support/invoke \
 
 ## Streaming
 
-Every app supports SSE for real-time token streaming:
+Every app supports Server-Sent Events (SSE) for real-time streaming:
 
 ```bash
 curl -N http://localhost:3000/supervisor/stream \
   -H "Content-Type: application/json" \
   -d '{"messages": [{"role": "user", "content": "what is 2+2?"}]}'
+```
+
+Each event is emitted as an unnamed SSE `data:` frame containing a JSON object (`data: {...}\n\n`):
+
+| `type` | Fields | When it is sent |
+|---|---|---|
+| `token` | `type`, `content` (`string`), `node` (`string`) | For each non-empty text chunk from an `AIMessageChunk` (empty/reasoning-only chunks are omitted) |
+| `message` | `type`, `content` (`unknown`), `node` (`string`) | For non-`AIMessageChunk` messages with a `content` field (such as tool outputs) |
+| `interrupt` | `type`, `content` (`{ id, value }[]`), `thread_id` (`string`) | Before `done` when the run pauses for human-in-the-loop approval |
+| `done` | `type`, `thread_id` (`string`) | Once the run finishes cleanly (including after an `interrupt`) |
+| `error` | `type`, `content` (`string`) | When a runtime error or `RUN_TIMEOUT_MS` timeout occurs after streaming has started |
+
+> **Error handling:** Pre-stream failures (invalid body, unknown app, or `409` when a thread already has a run in progress) return normal HTTP `4xx` JSON responses. Once the stream starts, HTTP status `200` and `Content-Type: text/event-stream` have already been sent, so any subsequent failure arrives as an `{"type": "error", "content": "..."}` event over the `200` response.
+
+**Sample output:**
+
+```text
+data: {"type":"message","content":"4","node":"tools"}
+
+data: {"type":"token","content":"2 + 2","node":"model_request"}
+
+data: {"type":"token","content":" = 4.","node":"model_request"}
+
+data: {"type":"message","content":"2 + 2 = 4.","node":"tools"}
+
+data: {"type":"token","content":"2 + 2","node":"model_request"}
+
+data: {"type":"token","content":" = 4.","node":"model_request"}
+
+data: {"type":"done","thread_id":"d74ef90b-3254-40ff-91aa-7b636c1aea01"}
+```
+
+The exact text and token splits depend on your model. `supervisor` streams its worker's answer as well as its own, both with `node` set to `model_request`, so the same text can appear twice. If you only need the final answer, use `lastMessage` from `/:app/invoke`.
+
+**Reading the stream in JavaScript/TypeScript:**
+
+Use `fetch` rather than `EventSource` — `EventSource` only supports `GET` requests, while `/:app/stream` is a `POST` route:
+
+```typescript
+const res = await fetch("http://localhost:3000/supervisor/stream", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    messages: [{ role: "user", content: "what is 2+2?" }],
+  }),
+});
+
+if (!res.ok || !res.body) {
+  throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+}
+
+const reader = res.body.getReader();
+const decoder = new TextDecoder();
+let buffer = "";
+
+while (true) {
+  const { done, value } = await reader.read();
+  if (done) break;
+  buffer += decoder.decode(value, { stream: true });
+
+  const frames = buffer.split("\n\n");
+  buffer = frames.pop() ?? "";
+  for (const frame of frames) {
+    if (!frame.startsWith("data: ")) continue;
+    const event = JSON.parse(frame.slice(6));
+    if (event.type === "token") process.stdout.write(event.content);
+    if (event.type === "error") throw new Error(event.content);
+  }
+}
 ```
 
 ## MCP Integration
@@ -301,7 +370,7 @@ cp mcp-servers.example.json mcp-servers.json
 
 Supports both `stdio` (local) and `http` (remote) transports. Tools are auto-injected into swarm and supervisor apps. The example starts the official `server-everything` demo server; delete the `remote-api` entry unless you have one.
 
-Tool names are used as-is (`echo`, not `everything_echo`), so two servers can't expose the same tool name; loading fails with an error naming the duplicate. Unknown options in the config are rejected at startup.
+Tool names are used as-is (`echo`, not `everything_echo`), so two servers can't expose the same tool name; loading fails with an error naming the duplicate. The same goes for a tool named like a built-in one it would sit next to (`add`, `multiply`, `transfer_to_bob`). Unknown options in the config are rejected at startup.
 
 When running in Docker, `mcp-servers.json` is intentionally kept out of the image (via `.dockerignore`) because it can contain secrets. Mount it at runtime instead:
 

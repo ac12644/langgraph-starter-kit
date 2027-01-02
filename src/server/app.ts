@@ -128,7 +128,9 @@ export function buildServer(
   options: BuildServerOptions = {}
 ): FastifyInstance {
   const { apiKey, logger = false, runTimeoutMs } = options;
-  const server = fastify({ logger });
+  // Long route params reach validateThreadId (and get its clear 400) instead
+  // of being rejected by the router's default 100-character limit with a 414.
+  const server = fastify({ logger, routerOptions: { maxParamLength: 4096 } });
 
   server.setErrorHandler(async (error: FastifyError, req: FastifyRequest, reply: FastifyReply) => {
     const status = error.statusCode ?? 500;
@@ -153,6 +155,26 @@ export function buildServer(
   const timeoutSignal = () => (runTimeoutMs ? AbortSignal.timeout(runTimeoutMs) : undefined);
   const timedOut = () => httpError(504, `Run timed out after ${runTimeoutMs}ms`);
 
+  /** A provider's HTTP status, when an SDK error carries one. */
+  function providerStatus(err: unknown): number | undefined {
+    if (!err || typeof err !== "object") return undefined;
+    const e = err as { status?: unknown; statusCode?: unknown; response?: { status?: unknown } };
+    for (const value of [e.status, e.statusCode, e.response?.status]) {
+      if (typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599) {
+        return value;
+      }
+    }
+    return undefined;
+  }
+
+  /** Turns a provider rate limit into a 429 the client can act on. */
+  function providerError(err: unknown): unknown {
+    if (providerStatus(err) === 429) {
+      return httpError(429, "Model provider rate limited the request (HTTP 429); retry later");
+    }
+    return err;
+  }
+
   /** Runs one invoke, turning a timeout abort into a 504. */
   async function invokeWithTimeout(app: AppGraph, input: unknown, config: Record<string, unknown>) {
     const signal = timeoutSignal();
@@ -160,7 +182,7 @@ export function buildServer(
       return await app.invoke(input, { ...config, signal });
     } catch (err) {
       if (signal?.aborted) throw timedOut();
-      throw err;
+      throw providerError(err);
     }
   }
 
@@ -285,7 +307,8 @@ export function buildServer(
         return;
       }
       req.log.error(err);
-      const msg = err instanceof Error ? err.message : "Stream failed";
+      const mapped = providerError(err);
+      const msg = mapped instanceof Error ? mapped.message : "Stream failed";
       send({ type: "error", content: msg });
     } finally {
       release();
@@ -337,11 +360,12 @@ export function buildServer(
     "/:app/threads/:threadId/history",
     async (req, reply) => {
       const app = getApp(req);
+      const threadId = validateThreadId(req.params.threadId);
       const limit = validateHistoryLimit(req.query.limit);
       const before = validateHistoryBefore(req.query.before);
-      const config = { configurable: { thread_id: req.params.threadId } };
+      const config = { configurable: { thread_id: threadId } };
 
-      await getThread(app, req.params.threadId);
+      await getThread(app, threadId);
 
       const historyOptions: HistoryOptions = {
         limit,
@@ -349,7 +373,7 @@ export function buildServer(
           ? {
               before: {
                 configurable: {
-                  thread_id: req.params.threadId,
+                  thread_id: threadId,
                   checkpoint_id: before,
                 },
               },
@@ -382,7 +406,8 @@ export function buildServer(
   server.get<{ Params: { app: string; threadId: string } }>(
     "/:app/threads/:threadId",
     async (req, reply) => {
-      const state = await getThread(getApp(req), req.params.threadId);
+      const threadId = validateThreadId(req.params.threadId);
+      const state = await getThread(getApp(req), threadId);
 
       return reply.send({
         values: state.values,
