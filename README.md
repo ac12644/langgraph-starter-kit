@@ -245,6 +245,10 @@ curl -X POST http://localhost:3000/analyst/invoke \
 
 Web search + URL scraping coordinated by a supervisor. Best for: **gathering and synthesizing information from the web**.
 
+`scrape_url` reads text, JSON and XML. It strips HTML tags before decoding common
+entities and leaves JSON strings intact. HTTP errors and unsupported formats
+such as PDFs return a short error message.
+
 ```bash
 curl -X POST http://localhost:3000/researcher/invoke \
   -H "Content-Type: application/json" \
