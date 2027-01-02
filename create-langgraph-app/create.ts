@@ -35,8 +35,29 @@ async function ask(
   return answer.trim() || defaultVal || "";
 }
 
-async function choose(
-  rl: readline.Interface,
+/**
+ * The options an answer picks, as indexes, each once and in the order typed.
+ * Null when the answer is not one: a word, a number that is not on the list,
+ * or a list with such a part in it. An empty answer is the caller's default.
+ */
+export function parseChoice(
+  answer: string,
+  count: number,
+  multi = false
+): number[] | null {
+  const picked: number[] = [];
+  for (const part of multi ? answer.split(",") : [answer]) {
+    const text = part.trim();
+    if (!/^\d+$/.test(text)) return null;
+    const index = Number(text) - 1;
+    if (index < 0 || index >= count) return null;
+    if (!picked.includes(index)) picked.push(index);
+  }
+  return picked;
+}
+
+export async function choose(
+  rl: Pick<readline.Interface, "question">,
   question: string,
   options: { value: string; label: string }[],
   multi = false
@@ -46,21 +67,23 @@ async function choose(
     console.log(`  ${DIM}${i + 1}.${RESET} ${options[i].label}`);
   }
 
-  if (multi) {
-    const answer = await rl.question(
-      `${DIM}Enter numbers separated by commas (e.g. 1,2,3): ${RESET}`
+  const prompt = multi
+    ? `${DIM}Enter numbers separated by commas (e.g. 1,2,3): ${RESET}`
+    : `${DIM}Enter number: ${RESET}`;
+  // A wrong answer is asked again: taking the default for it would build a
+  // project the user did not choose, without a word.
+  for (;;) {
+    const answer = (await rl.question(prompt)).trim();
+    if (answer === "") {
+      return multi ? options.map((o) => o.value) : [options[0].value];
+    }
+    const picked = parseChoice(answer, options.length, multi);
+    if (picked) return picked.map((i) => options[i].value);
+    console.log(
+      multi
+        ? `${YELLOW}"${answer}" is not on the list. Enter numbers from 1 to ${options.length} separated by commas, or press Enter for all of them.${RESET}`
+        : `${YELLOW}"${answer}" is not on the list. Enter a number from 1 to ${options.length}, or press Enter for ${options[0].label}.${RESET}`
     );
-    const indices = answer
-      .split(",")
-      .map((s) => parseInt(s.trim(), 10) - 1)
-      .filter((i) => i >= 0 && i < options.length);
-    return indices.length > 0
-      ? indices.map((i) => options[i].value)
-      : options.map((o) => o.value);
-  } else {
-    const answer = await rl.question(`${DIM}Enter number: ${RESET}`);
-    const idx = parseInt(answer.trim(), 10) - 1;
-    return [options[idx]?.value ?? options[0].value];
   }
 }
 
