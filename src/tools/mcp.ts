@@ -120,7 +120,10 @@ export async function loadMcpTools(
   });
   const client = {
     close: async () => {
-      await Promise.allSettled(servers.map(({ adapter }) => adapter.close()));
+      // Skipped servers are closed when they time out. Waiting for one that is
+      // still silent would hold up shutdown.
+      const open = servers.filter(({ load }) => !load.skipped);
+      await Promise.allSettled(open.map(({ adapter }) => adapter.close()));
     },
   };
 

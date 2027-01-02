@@ -1,4 +1,6 @@
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
@@ -111,6 +113,37 @@ describe("MCP config", () => {
       await result.client?.close();
     }
   });
+
+  it("does not wait for a skipped HTTP server when closing", async () => {
+    // Accepts requests, but never answers.
+    const server = createServer(() => {});
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const dir = mkdtempSync(join(tmpdir(), "mcp-"));
+    tempDirs.push(dir);
+    const configPath = join(dir, "mcp-silent-http.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        silent: { transport: "http", url: `http://127.0.0.1:${port}/mcp` },
+        good: { transport: "stdio", command: process.execPath, args: [writeMockMcpServer(dir, "ping")] },
+      }),
+    );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const { loadMcpTools } = await import("../../src/tools/mcp");
+      const result = await loadMcpTools(configPath, 4_000);
+      expect(result.tools.map((t) => t.name)).toEqual(["ping"]);
+
+      const start = Date.now();
+      await result.client?.close();
+      expect(Date.now() - start).toBeLessThan(8_000);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 60_000);
 
   it("skips servers that never reply, stops their processes and loads the others", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mcp-"));
