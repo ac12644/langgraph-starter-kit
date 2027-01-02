@@ -31,6 +31,7 @@ interface StreamEvent {
   type: "token" | "message" | "interrupt" | "done" | "error";
   content?: string | unknown;
   node?: string;
+  agent?: string;
   thread_id?: string;
 }
 
@@ -52,7 +53,7 @@ export interface AppGraph {
   stream(
     input: unknown,
     config?: unknown
-  ): Promise<AsyncIterable<[unknown, { langgraph_node?: string } | undefined]>>;
+  ): Promise<AsyncIterable<[unknown, { langgraph_node?: string; lc_agent_name?: unknown } | undefined]>>;
   getState(config: unknown): Promise<ThreadState | undefined>;
   getStateHistory(config: unknown, options?: HistoryOptions): AsyncIterable<ThreadState>;
 }
@@ -283,12 +284,15 @@ export function buildServer(
 
       for await (const [chunk, metadata] of stream) {
         const node = metadata?.langgraph_node ?? "unknown";
+        // Nested agents share node names such as model_request. LangChain
+        // supplies the actual agent name separately in the stream metadata.
+        const agent = typeof metadata?.lc_agent_name === "string" ? metadata.lc_agent_name : undefined;
 
         if (chunk instanceof AIMessageChunk) {
           // Reasoning chunks have no text; don't emit empty token events.
-          if (chunk.text) send({ type: "token", content: chunk.text, node });
+          if (chunk.text) send({ type: "token", content: chunk.text, node, agent });
         } else if (chunk && typeof chunk === "object" && "content" in chunk) {
-          send({ type: "message", content: (chunk as BaseMessage).content, node });
+          send({ type: "message", content: (chunk as BaseMessage).content, node, agent });
         }
       }
 
