@@ -1649,8 +1649,9 @@ Provider: ${provider}${RESET}
 }
 
 // Only run the interactive CLI when executed directly. Importing this module
-// (e.g. from the scaffolder tests) must not prompt.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// (e.g. from the scaffolder tests) must not prompt. npx runs this file through a
+// symlink, so resolve that before comparing.
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   main().catch((err) => {
     console.error("Error:", err);
     process.exit(1);
