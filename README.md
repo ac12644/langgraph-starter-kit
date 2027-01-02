@@ -370,7 +370,7 @@ cp mcp-servers.example.json mcp-servers.json
 
 Supports both `stdio` (local) and `http` (remote) transports. Tools are auto-injected into swarm and supervisor apps. The example starts the official `server-everything` demo server; delete the `remote-api` entry unless you have one.
 
-Tool names are used as-is (`echo`, not `everything_echo`), so two servers can't expose the same tool name; loading fails with an error naming the duplicate. Unknown options in the config are rejected at startup.
+Tool names are used as-is (`echo`, not `everything_echo`), so two servers can't expose the same tool name; loading fails with an error naming the duplicate. The same goes for a tool named like a built-in one it would sit next to (`add`, `multiply`, `transfer_to_bob`). Unknown options in the config are rejected at startup.
 
 When running in Docker, `mcp-servers.json` is intentionally kept out of the image (via `.dockerignore`) because it can contain secrets. Mount it at runtime instead:
 

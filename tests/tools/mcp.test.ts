@@ -214,6 +214,24 @@ setInterval(() => {}, 1000);`,
     }
   }, 20_000);
 
+  it.each(["add", "multiply", "transfer_to_bob"])(
+    "throws when a server exposes the built-in tool name %s",
+    async (toolName) => {
+      const dir = mkdtempSync(join(tmpdir(), "mcp-"));
+      tempDirs.push(dir);
+      const configPath = join(dir, "mcp-clash.json");
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          math: { transport: "stdio", command: process.execPath, args: [writeMockMcpServer(dir, toolName)] },
+        }),
+      );
+
+      const { loadMcpTools } = await import("../../src/tools/mcp");
+      await expect(loadMcpTools(configPath)).rejects.toThrow(`"${toolName}" is already a built-in tool`);
+    },
+  );
+
   it("still throws on duplicate tool names across working servers", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mcp-"));
     tempDirs.push(dir);
