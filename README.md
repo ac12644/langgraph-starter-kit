@@ -231,6 +231,8 @@ When more than one agent is waiting (a supervisor ran two subagents that both ne
 
 `/resume` returns 404 for an unknown thread, 409 if the thread isn't waiting for a decision, and 400 for an answer the interrupt doesn't accept, a wrong number of answers, or a `decisions` map that skips a pending interrupt. After a 400 the thread is still paused, so you can answer again.
 
+While a decision is pending, `/invoke` and `/stream` on that thread return 409. Answer it with `/resume` first; to drop the action, answer `"reject"`.
+
 ### 4. Structured Output
 
 Returns typed JSON validated by Zod (in the `structuredResponse` field of the response). Best for: **extracting structured data — summaries, classifications, entities**.
@@ -299,7 +301,7 @@ Each event is emitted as an unnamed SSE `data:` frame containing a JSON object (
 | `done` | `type`, `thread_id` (`string`) | Once the run finishes cleanly (including after an `interrupt`) |
 | `error` | `type`, `content` (`string`) | When a runtime error or `RUN_TIMEOUT_MS` timeout occurs after streaming has started |
 
-> **Error handling:** Pre-stream failures (invalid body, unknown app, or `409` when a thread already has a run in progress) return normal HTTP `4xx` JSON responses. Once the stream starts, HTTP status `200` and `Content-Type: text/event-stream` have already been sent, so any subsequent failure arrives as an `{"type": "error", "content": "..."}` event over the `200` response.
+> **Error handling:** Pre-stream failures (invalid body, unknown app, or `409` when a thread already has a run in progress or is waiting for a decision) return normal HTTP `4xx` JSON responses. Once the stream starts, HTTP status `200` and `Content-Type: text/event-stream` have already been sent, so any subsequent failure arrives as an `{"type": "error", "content": "..."}` event over the `200` response.
 
 **Sample output:**
 

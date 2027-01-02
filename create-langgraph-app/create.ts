@@ -416,7 +416,14 @@ export function getLlm(opts?: LlmOptions): Promise<BaseChatModel> {
 }
 
 function generateAgentFactory(): string {
-  return `import { createAgent, type ResponseFormat, type TypedToolStrategy } from "langchain";
+  return `import {
+  AIMessage,
+  createAgent,
+  createMiddleware,
+  ToolMessage,
+  type ResponseFormat,
+  type TypedToolStrategy,
+} from "langchain";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 
@@ -438,6 +445,33 @@ export interface MakeAgentParams {
   middleware?: CreateAgentParams["middleware"];
 }
 
+/**
+ * A run that stops mid-tool (a timeout, a crash, a closed tab) leaves a tool
+ * call without a result. Providers reject that history, or the model assumes
+ * the action worked, so tell it the outcome is unknown.
+ */
+const answerLostToolCalls = createMiddleware({
+  name: "AnswerLostToolCalls",
+  wrapModelCall: (request, handler) => {
+    const answered = new Set(request.messages.filter(ToolMessage.isInstance).map((m) => m.tool_call_id));
+    const messages = request.messages.flatMap((m) => [
+      m,
+      ...((AIMessage.isInstance(m) && m.tool_calls) || [])
+        .filter(({ id = "" }) => !answered.has(id))
+        .map(
+          ({ id = "", name }) =>
+            new ToolMessage({
+              tool_call_id: id,
+              name,
+              status: "error",
+              content: "No result: the run stopped before this call finished. It may or may not have taken effect.",
+            })
+        ),
+    ]);
+    return handler({ ...request, messages });
+  },
+});
+
 /** Wraps LangChain's createAgent with a simpler interface. */
 export function makeAgent({
   name,
@@ -455,7 +489,8 @@ export function makeAgent({
     ...(system ? { systemPrompt: system } : {}),
     ...(responseFormat ? { responseFormat } : {}),
     ...(checkpointer ? { checkpointer } : {}),
-    ...(middleware ? { middleware } : {}),
+    // Last, so it sees the messages as the other middleware leave them.
+    middleware: [...(middleware ?? []), answerLostToolCalls] as CreateAgentParams["middleware"],
   });
 }
 
@@ -818,6 +853,14 @@ ${entries}${ragEntry}
     return state;
   };
 
+  // A new message would cancel a pending approval, and the model may then say
+  // the action was done.
+  const assertNotWaiting = async (app: AppGraph, thread_id: string) => {
+    if (pendingInterrupts(await app.getState({ configurable: { thread_id } })).length > 0) {
+      throw httpError(409, \`Thread "\${thread_id}" is waiting for a decision; answer it with /resume first\`);
+    }
+  };
+
   server.post<{ Params: { app: string } }>("/:app/invoke", async (req, reply) => {
     const app = getApp(req.params.app);
     const body = (req.body ?? {}) as { messages?: unknown; thread_id?: unknown };
@@ -827,6 +870,7 @@ ${entries}${ragEntry}
     const config = { configurable: { thread_id } };
     const release = claimThread(req.params.app, thread_id);
     try {
+      await assertNotWaiting(app, thread_id);
       const result = await invokeWithTimeout(app, { messages }, config);
       const last = result.messages.at(-1);
       return reply.send({
@@ -848,17 +892,22 @@ ${entries}${ragEntry}
     const messages = validateMessages(body.messages);
     const thread_id = validateThreadId(body.thread_id);
 
-    // Before the headers go out, so a busy thread is still a plain 409.
+    const controller = new AbortController();
+    reply.raw.on("close", () => {
+      if (!reply.raw.writableFinished) controller.abort();
+    });
+
+    // Before the headers go out, so a busy or paused thread is still a plain 409.
     const release = claimThread(req.params.app, thread_id);
+    await assertNotWaiting(app, thread_id).catch((err) => {
+      release();
+      throw err;
+    });
 
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
-    });
-    const controller = new AbortController();
-    reply.raw.on("close", () => {
-      if (!reply.raw.writableFinished) controller.abort();
     });
     const timeout = timeoutSignal();
     const signal = timeout ? AbortSignal.any([controller.signal, timeout]) : controller.signal;

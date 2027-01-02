@@ -71,8 +71,8 @@ describe("error logging", () => {
         done();
       },
     });
-    const broken = { ...chatApp(), invoke: async () => Promise.reject(new Error("kaboom")) };
-    const server = serve({ chat: broken as AppGraph }, { logger: { level: "error", stream } });
+    const broken = Object.assign(chatApp(), { invoke: async () => Promise.reject(new Error("kaboom")) });
+    const server = serve({ chat: broken }, { logger: { level: "error", stream } });
 
     expect((await invoke(server)).statusCode).toBe(500);
     expect(logs).toContain("kaboom");
@@ -141,12 +141,11 @@ describe("request error statuses", () => {
   });
 
   it("returns 429 when the model provider rate limits an invoke", async () => {
-    const limited = {
-      ...chatApp(),
+    const limited = Object.assign(chatApp(), {
       invoke: async () =>
         Promise.reject(Object.assign(new Error("429 Too Many Requests"), { status: 429 })),
-    };
-    const server = serve({ chat: limited as AppGraph });
+    });
+    const server = serve({ chat: limited });
 
     const res = await invoke(server);
     expect(res.statusCode).toBe(429);
